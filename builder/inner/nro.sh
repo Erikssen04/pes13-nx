@@ -26,10 +26,7 @@ JOBS="${PES13_JOBS:-$(nproc)}"
 [ -f "$STAGE/app/generated/renut_init.cpp" ] || { echo "ERROR: generated code missing (host step did not finish)." >&2; exit 1; }
 [ -f "$STAGE/app/out/renut_switch/shader_cache_switch.cpp" ] || { echo "ERROR: shader cache missing." >&2; exit 1; }
 
-PGO_FLAG="-DBANJO_PGO=off"
-if [ -d "$SRC/pgo-inplace" ] && [ -n "$(find "$SRC/pgo-inplace" -name '*.gcda' -print -quit 2>/dev/null)" ]; then
-    PGO_FLAG="-DBANJO_PGO=use"
-fi
+PGO_FLAG="-DBANJO_PGO=${PES13_PGO:-off}"
 
 ICON_ARGS=()
 if [ -f "$WORK/icon.jpg" ]; then

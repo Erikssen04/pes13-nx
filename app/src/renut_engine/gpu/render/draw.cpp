@@ -2595,7 +2595,7 @@ bool PageSerialGroupsOn_slow_() {
 // when every card mark of the build also zeroes its group (g_banjo_card_groups, app/src/cpu/banjo_hot_guest.cpp: the
 // generated tree's macros from tools/store_cards.py of 2026-12-09 on; a tree made before marks cards alone).
 #if defined(__SWITCH__)
-extern "C" u8 rex_card_groups[0x4000];
+extern "C" u8 rex_card_groups[0x4000] __asm__("rex_card_groups");
 [[gnu::always_inline]] inline u8 *CardGroupBytes() { return rex_card_groups; }
 #else
 alignas(64) u8 g_card_groups_host[0x4000];  // never set: CardGroupsOn is false off the Switch

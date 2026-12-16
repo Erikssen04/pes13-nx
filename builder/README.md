@@ -21,26 +21,22 @@ Both regions share the same Title ID (`4B4E084C`) and decrypt to a byte-identica
 
 ## Requirements
 
-### Linux & macOS (Docker)
-- **Docker Engine** (Linux) or **Docker Desktop** (macOS Intel & Apple Silicon). Nothing else: compilers, devkitA64, Python, SPIRV-Cross, and shader tools run inside Docker. On Linux and macOS (with Homebrew), `build.sh` offers to install Docker automatically.
+- **Docker Desktop** (Windows, macOS Intel & Apple Silicon) or **Docker Engine** (Linux). **Nothing else:** compilers, devkitA64, Python, SPIRV-Cross, and shader tools all run inside Docker.
+  - On **Windows**, the GUI (`pes13-nx Builder.bat`) checks Docker for you and offers an **Install Docker** / **Start Docker** button.
+  - On **Linux** and **macOS** (with Homebrew), `build.sh` offers to install Docker automatically.
   - Give Docker at least **8 GB of RAM** (Docker Desktop: *Settings > Resources*).
 - **Disk space:** ~16 GB for the build cache, plus ~8 GB for the output folder if copying the game.
-
-### Windows (native)
-- **devkitPro** in `C:\devkitPro` (`devkitA64`, `libnx`, `deko3d`, `uam`, `clang64` MSYS2).
-- **VS Build Tools** (MSVC, CMake, Ninja).
-- **Python 3.10+** (`Pillow` optional for custom icons).
-- Alternatively, you can also run `./builder/build.sh` from WSL or Git Bash with **Docker Desktop**.
 
 ## Building
 
 ### Windows (GUI)
 Double-click **`pes13-nx Builder.bat`** in the repo root:
-1. **Base ROM (required):** select your PES 2013 EU or USA `.iso` or extracted folder.
-2. **Other region ROM(s) (optional):** select `.iso` or folders from another region to extract commentary (`dt00_*.img`) and text (`dt05_*.img`) into `game_root/`.
-3. **Data Packs 1–6 (optional):** select a folder with STFS packages or `.zip` archives.
-4. **Custom icon (optional):** `.png`/`.jpg` (converted locally to 256×256 JPEG).
-5. Click **Build pes13-nx**.
+1. **Environment:** if Docker Desktop is missing or stopped, click **Install Docker** or **Start Docker**.
+2. **Base ROM (required):** select your PES 2013 EU or USA `.iso` or extracted folder.
+3. **Extra region (optional):** select `.iso` or folders from another region to extract commentary (`dt00_*.img`) and text (`dt05_*.img`) into `game_root/`.
+4. **Data Packs 1–6 (optional):** select a folder with STFS packages or `.zip` archives.
+5. **Icon (optional):** `.png`/`.jpg` (converted locally to 256×256 JPEG).
+6. Click **Build**. When done, insert your microSD card and click **Copy to SD card** (or copy `build\sd\switch` manually).
 
 ### Windows (PowerShell CLI)
 ```powershell

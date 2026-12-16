@@ -76,10 +76,10 @@ void WaitForButtonsReleased() {
  * memory of the system's pools (System is the one `hid` draws on) and this process's own limits are written to a
  * file of their own, closed right away so they survive the fatal: logs/swkbd_preflight.txt next to the NRO.
  */
+}  // namespace
+
 extern "C" char** __system_argv;
 extern "C" int __system_argc;
-
-}  // namespace
 
 uint64_t SwitchSystemPoolFree() {
   if (!envIsSyscallHinted(0x6F)) {  // svcGetSystemInfo: a forbidden SVC would kill the game

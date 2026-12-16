@@ -22,9 +22,11 @@ This is not an emulator. The game's Xbox 360 PowerPC executable is statically re
 
 ## Building
 
-- **Windows:** double-click **`pes13-nx Builder.bat`** (GUI) or run `.\builder\build.ps1 -GameSource "D:\Xbox360\PES2013_EU.iso"`.
-- **macOS:** double-click **`pes13-nx Builder.command`** (first time: right-click → *Open*; requires Docker Desktop).
-- **Linux** (and macOS from terminal): run `./builder/build.sh --game /path/to/PES2013_EU.iso` (requires Docker).
+All platforms build inside **Docker** (no devkitPro, Python, or Visual Studio needed):
+
+- **Windows:** double-click **`pes13-nx Builder.bat`** (GUI with automatic Docker install/start) or run `.\builder\build.ps1 -GameSource "D:\Xbox360\PES2013_EU.iso"`.
+- **macOS:** double-click **`pes13-nx Builder.command`** (first time: right-click → *Open*).
+- **Linux** (and macOS from terminal): run `./builder/build.sh --game /path/to/PES2013_EU.iso`.
 
 Only your base EU or USA copy is required. Extra region commentary/text, Data Packs 1–6, custom icon, and lossless compression are optional. See [builder/README.md](builder/README.md).
 

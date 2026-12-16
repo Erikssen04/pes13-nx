@@ -57,23 +57,31 @@ def find_shader_headers(data, aligned=True):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--image', required=True)
+    ap.add_argument('--scan', nargs='*', default=[], help='extra game archives (e.g. dt04.img) to scan unaligned')
     ap.add_argument('--dumps', nargs='*', default=[])
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     image = open(a.image, 'rb').read()
     found = {'vs': 0, 'ps': 0}
-    for h in find_shader_headers(image):
-        virt, phys = struct.unpack_from(">II", image, h + 4)
-        blob = image[h:h + virt + phys]
-        if len(blob) != virt + phys:
-            continue
-        kind = 'vs' if struct.unpack_from(">I", image, h)[0] & 1 else 'ps'
-        name = '%s_%s.bin' % (kind, xxhash.xxh3_64_hexdigest(blob))
-        path = os.path.join(a.out, name)
-        if not os.path.exists(path):
-            open(path, 'wb').write(blob)
-        found[kind] += 1
+
+    def extract_from(data, aligned):
+        for h in find_shader_headers(data, aligned=aligned):
+            virt, phys = struct.unpack_from(">II", data, h + 4)
+            blob = data[h:h + virt + phys]
+            if len(blob) != virt + phys:
+                continue
+            kind = 'vs' if struct.unpack_from(">I", data, h)[0] & 1 else 'ps'
+            name = '%s_%s.bin' % (kind, xxhash.xxh3_64_hexdigest(blob))
+            path = os.path.join(a.out, name)
+            if not os.path.exists(path):
+                open(path, 'wb').write(blob)
+            found[kind] += 1
+
+    extract_from(image, aligned=True)
+    for extra in a.scan:
+        if os.path.isfile(extra):
+            extract_from(open(extra, 'rb').read(), aligned=False)
     copied = 0
     for folder in a.dumps:
         if not os.path.isdir(folder):

@@ -46,14 +46,40 @@ case "$SHA" in
         REGION_DESC="4B4E084C EU v0.0.0.8" ;;
     905c6211b01dfdc1198e439af16b2075ab498891ddc8d0526c49062c1ad90ada)
         REGION_DESC="4B4E084C USA v0.0.0.3" ;;
+    ba0b9ca3d750666fe3a0184e46c4d270d571db2ddda0e708628e7558dbc0a2aa)
+        REGION_DESC="4B4E084C EU v0.0.0.14" ;;
     *)
-        echo "ERROR: default.xex SHA-256 is $SHA." >&2
-        echo "       Only PES 2013 Xbox 360 EU/USA (Title ID 4B4E084C) is supported:" >&2
-        echo "       EU  v0.0.0.8: f1389bcf5ff3f771c9aebcb9ae7d4f45d2fe54127268ba5ded3bf1e5a129a52e" >&2
-        echo "       USA v0.0.0.3: 905c6211b01dfdc1198e439af16b2075ab498891ddc8d0526c49062c1ad90ada" >&2
-        exit 1 ;;
+        # Any regional PES 2013 disc whose XEX2 header matches Title ID 4B4E084C and expected PE layout is allowed;
+        # the decrypted PE image SHA-256 is verified strictly right after rexglue dumps it.
+        if python3 - "$XEX" <<'PYEOF'
+import struct, sys
+with open(sys.argv[1], 'rb') as fh:
+    hdr = fh.read(0x18)
+    if len(hdr) < 0x18 or hdr[:4] != b'XEX2':
+        sys.exit(1)
+    _, _, _, sec_off, opt_cnt = struct.unpack('>4sIIII', hdr[:20]) if False else (hdr[:4], *struct.unpack('>IIII', hdr[4:20]))
+    sec_off, opt_cnt = struct.unpack('>II', hdr[0x10:0x18])
+    raw = fh.read(opt_cnt * 8)
+    opt = dict(struct.unpack_from('>II', raw, i * 8) for i in range(opt_cnt))
+    title_id = None
+    if 0x00040006 in opt:
+        fh.seek(opt[0x00040006])
+        info = fh.read(24)
+        if len(info) == 24:
+            title_id = struct.unpack_from('>I', info, 12)[0]
+    entry = opt.get(0x00010100)
+    fh.seek(sec_off + 4)
+    img_sz = struct.unpack('>I', fh.read(4))[0]
+    sys.exit(0 if (title_id == 0x4B4E084C and entry == 0x82A0B840 and img_sz == 26673152) else 1)
+PYEOF
+        then
+            REGION_DESC="4B4E084C (other regional edition, XEX SHA-256 $SHA)"
+        else
+            echo "ERROR: default.xex SHA-256 is $SHA and XEX2 metadata does not match PES 2013 Xbox 360 (Title ID 4B4E084C, 26,673,152 B image)." >&2
+            exit 1
+        fi ;;
 esac
-echo "  default.xex SHA-256 OK ($REGION_DESC)"
+echo "  default.xex OK ($REGION_DESC)"
 
 cp -f "$XEX" "$STAGE/app/assets/default.xex"
 cp -f "$XEX" "$STAGE/game/xex_eu/default.xex"
@@ -124,24 +150,44 @@ fi
 TOOLS_DIR="$WORK/host-tools"
 mkdir -p "$TOOLS_DIR"
 
-REXGLUE="$TOOLS_DIR/rexglue-build/src/rexglue/rexglue"
+REXGLUE="$STAGE/sdk/out/linux-amd64/rexglue"
 if [ ! -x "$REXGLUE" ]; then
     echo "[3/6] Building host rexglue (first run only)..."
-    cmake -S "$SRC/sdk" -B "$TOOLS_DIR/rexglue-build" -G Ninja \
+    cmake -S "$STAGE/sdk" -B "$TOOLS_DIR/rexglue-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
-        -DREXGLUE_ENABLE_TRACY=OFF >/dev/null
-    cmake --build "$TOOLS_DIR/rexglue-build" --target rexglue -j "$JOBS" | tail -n 5
+        -DCMAKE_C_COMPILER=clang \
+        -DCMAKE_CXX_COMPILER=clang++ \
+        -DCMAKE_C_FLAGS="-mssse3 -msse4.1" \
+        -DCMAKE_CXX_FLAGS="-mssse3 -msse4.1" \
+        -DREXGLUE_ENABLE_TRACY=OFF > "$WORK/rexglue-cmake.log" 2>&1 || {
+            tail -n 30 "$WORK/rexglue-cmake.log" >&2
+            exit 1
+        }
+    cmake --build "$TOOLS_DIR/rexglue-build" --target rexglue -j "$JOBS" > "$WORK/rexglue-build.log" 2>&1 || {
+        tail -n 30 "$WORK/rexglue-build.log" >&2
+        exit 1
+    }
+    tail -n 3 "$WORK/rexglue-build.log"
 fi
-[ -x "$REXGLUE" ] || REXGLUE="$(find "$TOOLS_DIR/rexglue-build" -maxdepth 4 -type f -name rexglue -executable | head -n 1)"
+[ -x "$REXGLUE" ] || REXGLUE="$(find "$STAGE/sdk/out" "$TOOLS_DIR/rexglue-build" -maxdepth 4 -type f -name rexglue -executable 2>/dev/null | head -n 1)"
 [ -x "$REXGLUE" ] || { echo "ERROR: rexglue binary not found after build." >&2; exit 1; }
 
 XENOS="$TOOLS_DIR/xenos-build/XenosRecomp/XenosRecomp"
 if [ ! -x "$XENOS" ]; then
     echo "  Building host XenosRecomp (first run only)..."
-    cmake -S "$SRC/app/thirdparty/reblue-XenosRecomp" -B "$TOOLS_DIR/xenos-build" -G Ninja \
+    cmake -S "$STAGE/app/thirdparty/reblue-XenosRecomp" -B "$TOOLS_DIR/xenos-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
-        -DXENOS_RECOMP_RENUT=ON >/dev/null
-    cmake --build "$TOOLS_DIR/xenos-build" --target XenosRecomp -j "$JOBS" | tail -n 5
+        -DCMAKE_C_COMPILER=clang \
+        -DCMAKE_CXX_COMPILER=clang++ \
+        -DXENOS_RECOMP_RENUT=ON > "$WORK/xenos-cmake.log" 2>&1 || {
+            tail -n 30 "$WORK/xenos-cmake.log" >&2
+            exit 1
+        }
+    cmake --build "$TOOLS_DIR/xenos-build" --target XenosRecomp -j "$JOBS" > "$WORK/xenos-build.log" 2>&1 || {
+        tail -n 30 "$WORK/xenos-build.log" >&2
+        exit 1
+    }
+    tail -n 3 "$WORK/xenos-build.log"
 fi
 [ -x "$XENOS" ] || { echo "ERROR: XenosRecomp binary not found after build." >&2; exit 1; }
 
@@ -149,8 +195,16 @@ UAM="$TOOLS_DIR/uam-build/uam"
 if [ ! -x "$UAM" ]; then
     echo "  Building host uam (first run only)..."
     cmake -S "$SRC/app/thirdparty/uam" -B "$TOOLS_DIR/uam-build" -G Ninja \
-        -DCMAKE_BUILD_TYPE=Release >/dev/null
-    cmake --build "$TOOLS_DIR/uam-build" --target uam_tool -j "$JOBS" | tail -n 5
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_EXE_LINKER_FLAGS="-static" > "$WORK/uam-cmake.log" 2>&1 || {
+            tail -n 30 "$WORK/uam-cmake.log" >&2
+            exit 1
+        }
+    cmake --build "$TOOLS_DIR/uam-build" --target uam_tool -j "$JOBS" > "$WORK/uam-build.log" 2>&1 || {
+        tail -n 30 "$WORK/uam-build.log" >&2
+        exit 1
+    }
+    tail -n 3 "$WORK/uam-build.log"
 fi
 [ -x "$UAM" ] || { echo "ERROR: uam binary not found after build." >&2; exit 1; }
 ln -sfn "$UAM" "$STAGE/out/deko3d_tools/uam-build/uam"
@@ -174,6 +228,13 @@ else
         exit 1
     }
     tail -n 4 "$WORK/codegen.log"
+    IMG_PE_SHA="$(sha256sum "$STAGE/out/renut_image.bin" | awk '{print tolower($1)}')"
+    EXPECTED_PE_SHA="0997a56d38f52728fb01c922c143dea929eb6506d1388e11b2eae07f6da80124"
+    if [ "$IMG_PE_SHA" != "$EXPECTED_PE_SHA" ]; then
+        echo "ERROR: decrypted PE image SHA-256 is $IMG_PE_SHA (expected $EXPECTED_PE_SHA). Unsupported PES 2013 executable build." >&2
+        exit 1
+    fi
+    echo "  Decrypted PE image SHA-256 OK ($IMG_PE_SHA)"
     (cd "$STAGE" && python3 "$STAGE/tools/post_codegen.py")
     echo "$CODEGEN_STAMP" > "$STAGE/app/generated/.stamp"
 fi
@@ -192,9 +253,13 @@ else
     rm -rf "$SW/early_alpha_hlsl" "$SW/spirv" "$SW/dump" "$SW/pc_stub"
     mkdir -p "$SW/early_alpha_hlsl" "$SW/spirv" "$SW/dump" "$SW/pc_stub/renut_gpu"
     COMMON="$SRC/app/thirdparty/reblue-XenosRecomp/XenosRecomp/shader_common.h"
-    DXC_LIB="$SRC/app/thirdparty/reblue-XenosRecomp/thirdparty/dxc-bin/lib/x64"
+    DXC_LIB="/opt/dxc/lib"
 
-    python3 "$STAGE/tools/renut_shader_dump.py" --image "$STAGE/out/renut_image.bin" --out "$SW/dump"
+    SCAN_ARGS=()
+    for cand in "$GAME_PATH/dt04.img" "$GAME_PATH/DT04.IMG"; do
+        [ -f "$cand" ] && SCAN_ARGS+=(--scan "$cand") && break
+    done
+    python3 "$STAGE/tools/renut_shader_dump.py" --image "$STAGE/out/renut_image.bin" "${SCAN_ARGS[@]}" --out "$SW/dump"
     LD_LIBRARY_PATH="$DXC_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         BANJO_HLSL_DUMP_ONLY=1 "$XENOS" "$SW/dump" "$SW/early_alpha_pass1.cpp" "$COMMON" "$SW/early_alpha_hlsl" \
         > "$WORK/xenos_pass1.log" 2>&1
@@ -223,7 +288,7 @@ if [ "$COMPRESS" = "auto" ]; then
     if [ ! -x "$ZXCB" ]; then
         echo "  Building host zxcb_pack..."
         LZ4_DIR="$SRC/app/thirdparty/reblue-XenosRecomp/thirdparty/smol-v/testing/external/lz4"
-        g++ -O2 -pthread -D_FILE_OFFSET_BITS=64 \
+        clang++ -O2 -pthread -D_FILE_OFFSET_BITS=64 \
             -DZXC_STATIC_DEFINE -DZXC_ONLY_DEFAULT -DZXC_FUNCTION_SUFFIX=_default \
             -I"$SRC/sdk/thirdparty/zxc/include" \
             -I"$SRC/sdk/thirdparty/zxc/src/lib" \

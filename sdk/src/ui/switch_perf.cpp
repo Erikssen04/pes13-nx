@@ -1313,8 +1313,8 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
  * logs/pools.txt next to the NRO (opened and closed each time, so it survives a fatal). It tells whether the System pool
  * (the one `hid` draws on) is already nearly full at start or whether the port eats it while it runs.
  */
-extern "C" char** __system_argv;
-extern "C" int __system_argc;
+extern "C" char** __system_argv __asm__("__system_argv");
+extern "C" int __system_argc __asm__("__system_argc");
 
 void LogPools(u64 now_tick, u64 freq) {
   if (!envIsSyscallHinted(0x6F)) {  // svcGetSystemInfo: a forbidden SVC would kill the game
