@@ -6,7 +6,7 @@ This is not an emulator. The game's Xbox 360 PowerPC executable is statically re
 
 **This repository contains no game code, assets, shaders, icons, or pre-built `.nro`.** You build your own package locally from your own legal copy of the game with the included builder.
 
-## Features (v1.0.0)
+## Features
 
 - **60 fps in-match at stock clocks**: dynamic 3D 720p–1080p with native 1080p HUD in docked mode, fixed native 720p in handheld mode, with SMAA 1×.
 - **Native 30/60 fps pacing**: 60 fps gameplay and 30 fps replays, set pieces, and cutscenes with even 2-refresh cadence.
