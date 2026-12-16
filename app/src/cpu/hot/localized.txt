@@ -1,0 +1,2 @@
+# pes13-nx: the localized native copies (tools/localize_native.py --list). Empty until PES 2013's own profiles (PC and
+# Ryujinx first, the console later). Format and Katamari's list: references/renut_nx_ultimate_base/app/src/cpu/hot/localized.txt.

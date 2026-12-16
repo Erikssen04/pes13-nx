@@ -1,0 +1,50 @@
+# pes13-nx (Pro Evolution Soccer 2013 EU, title 4B4E084C, XDK 2.0.21076, D3D9LTCG) - ReXGlue codegen configuration.
+# Starts from renut_nx_ultimate_base 4aecf2e2 (katamari-nx's file). The project keeps the base's internal name "renut"
+# (generated/renut_*.h, the renut / renut_recomp targets, out/renut_image.bin) so the base's CMake, post-codegen passes and
+# renderer glue work unchanged. Katamari's addresses and audits were removed in F0 (nx/docs/BITACORA.md, 2026-12-09).
+
+includes = [
+"config/renut_funcs.toml",
+"config/renut_hooks.toml",
+"overrides.toml",
+]
+
+# banjo-nx's optimised codegen keys that need no per-game audit (they change how the C++ is written, not what the
+# guest sees; banjo-nx's renut_config.toml carries the reasoning and the console measurements for each):
+cr_as_local = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+skip_msr = true
+dform_disp_split = true
+fctiwz_inline = true
+fcti_inline = true
+dcbt_prefetch = true
+rotate_word_shifts = true
+fp_compares_modeless = true
+fp_mode_lookahead = true
+fp_mode_lookahead_past_branch = true
+fp_copy_pairs = true
+fp_copy_forwarding = true
+div_inline = true
+fp_moves_modeless = true
+
+# The register "diet" keys need an audit on each game (the base's katamari-nx audit: read_before_write.py,
+# non_argument_audit.py, the setjmp / longjmp shapes, the VMX128 registers a codec keeps across calls). OFF for PES 2013
+# until its F1 audit on its own generated code, as PES13Recomp's first working build also kept every register in ctx.
+non_volatile_as_local = false
+elide_lr_stores = false
+non_argument_as_local = false
+
+# setjmp / longjmp of PES 2013 EU (PES13Recomp/config/pes13.toml; hand-written asm, no .pdata), checked by shape on
+# out/renut_image.bin (tools/ppc_dis.py, 2026-12-09): setjmp 0x82F31160 checks a hook word (`lis r4,0x838F;
+# lwz r0,11672(r4); bnectr`), then `mflr r0; mfcr; stfd f14,0(r3)` ...; longjmp 0x82F300A0 keeps the buffer in r7
+# (`mr r7,r3`) and reloads from it. The same shapes as Katamari's pair (the base's peggle2-nx method).
+setjmp_address = 0x82F31160
+longjmp_address = 0x82F300A0
+
+project_name = "renut"
+file_path = "assets/default.xex"
+out_directory_path = "generated"
+
+[functions]

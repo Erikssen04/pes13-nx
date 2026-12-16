@@ -1,0 +1,112 @@
+# Pro Evolution Soccer 2013 for Nintendo Switch (pes13-nx) — player options.
+# All fixed engine settings are built into the NRO (app/katamari_switch_defaults.toml).
+# Delete this file and the game writes a fresh copy on the next start.
+
+# ---- Performance & Graphics --------------------------------------------------
+
+# Dynamic 3D resolution per mode:
+# Docked (true): 720p-1080p with native 1080p HUD (recommended for 60 fps docked at stock clocks).
+# Handheld (false): fixed native 720p (60 fps in match without dynamic target/SMAA rebuild stutters).
+banjo_renut_dynamic_resolution_docked = true
+banjo_renut_dynamic_resolution_handheld = false
+
+# Anti-aliasing per mode (applied to the 3D scene before the HUD):
+# "SMAA" (recommended, sharpest), "FXAA" (slightly cheaper), or "Off".
+renut_aa_docked = "SMAA"
+renut_aa_handheld = "SMAA"
+
+# EDRAM MSAA samples: PES 2013 uses 1x on Xbox 360 (keep 1; use SMAA/FXAA above).
+msaa_level = 1
+
+# Frame rate cap: "Game" (default: 60 fps match / 30 fps replays & cutscenes as on Xbox 360),
+# "Off" (uncapped up to display refresh), or "30".
+frame_cap = "Game"
+
+# ---- Commentary & Text Language Redirection ----------------------------------
+
+# Load commentary (dt00_*.img) or text (dt05_*.img) from another region copied into your game
+# folder without renaming or overwriting the original files.
+# Accepts a full filename (e.g. "dt00_m.img") or a 1-letter code ("e", "m", "s", "q", "p", "f", "g", "i").
+# Empty ("") = use the game's built-in language.
+pes13_commentary_file = ""
+pes13_text_file = ""
+
+# ---- Controls (up to 4 local players) ----------------------------------------
+
+# Face buttons by position, as on an Xbox 360 controller (bottom = A). false = by letter.
+input_xbox_layout = true
+
+# Button mapping for each player: Switch buttons that press each Xbox button. Empty = default.
+# Buttons: A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP DOWN LEFT RIGHT SL SR NONE. Example: a = "B, ZR"
+
+[input_p1]
+a = ""
+b = ""
+x = ""
+y = ""
+lb = ""
+rb = ""
+lt = ""
+rt = ""
+start = ""
+back = ""
+ls = ""
+rs = ""
+up = ""
+down = ""
+left = ""
+right = ""
+
+[input_p2]
+a = ""
+b = ""
+x = ""
+y = ""
+lb = ""
+rb = ""
+lt = ""
+rt = ""
+start = ""
+back = ""
+ls = ""
+rs = ""
+up = ""
+down = ""
+left = ""
+right = ""
+
+[input_p3]
+a = ""
+b = ""
+x = ""
+y = ""
+lb = ""
+rb = ""
+lt = ""
+rt = ""
+start = ""
+back = ""
+ls = ""
+rs = ""
+up = ""
+down = ""
+left = ""
+right = ""
+
+[input_p4]
+a = ""
+b = ""
+x = ""
+y = ""
+lb = ""
+rb = ""
+lt = ""
+rt = ""
+start = ""
+back = ""
+ls = ""
+rs = ""
+up = ""
+down = ""
+left = ""
+right = ""

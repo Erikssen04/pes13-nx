@@ -1,0 +1,25 @@
+# pes13-nx: named functions and function boundaries of PES 2013 EU, each with its evidence (tools/ppc_dis.py on
+# out/renut_image.bin).
+[functions]
+# First codegen (2026-12-09, out/codegen1.log): 13 "target not in any function", 10 targets, each reached by a tail
+# jump (`b`) from another function. PES13Recomp's XenonAnalyse found them by itself, so its config does not list them.
+# Each target below starts right after its neighbour's terminator (blr / bctr / b) and nothing falls into it:
+#   0x828C6A00 (from 0x829E121C) after bctr: `mr r11,r4; cmpwi cr6,r4,0; ... li r3,1; blr`
+#   0x82A32A58 (from 0x82A2961C) after bctr: `lwz r3,184(r3); cmplwi; beqlr; ... bctr`
+#   0x82E80CC0 (from 0x82EADF68, 0x82E772E4, 0x82E93268) after b: `lis r11; lwz r3,92(r3); lfs f1; b 0x828BABB0`
+#   0x82A31F30 (from 0x82A29C80) after b: `cmpwi cr6,r4,0; ... stw r11,172(r3); blr`
+#   0x823EABC0 (from 0x823EAC54, 0x823EAC5C) after blr: `lbz r11,8(r3); ...`
+#   0x82C4C440 (from 0x82C4BDE4, 0x82C4C51C) after b: a single `b 0x82C4B908` (a thunk), then padding
+#   0x82F5D000 (from 0x82F5669C) after b: `lwz r3,608(r3); b 0x82F63B48`
+"0x828C6A00" = { }
+"0x82A32A58" = { }
+"0x82E80CC0" = { }
+"0x82A31F30" = { }
+"0x823EABC0" = { }
+"0x82C4C440" = { }
+"0x82F5D000" = { }
+# 0x82973608 (from 0x829733DC, a case of a compare chain) starts after `b 0x829735D8` and runs to its blr at
+# 0x829736E4 plus the out-of-line stub 0x829736E8-0x829736EC (`mr r11,r9; b 0x829736C0`) that branches back into it;
+# the next function's prologue (`mflr r12`) is at 0x829736F0. The other unresolved target, 0x829736C0 (from
+# 0x829736EC), is inside this body (0x829736BC `li r11,0` falls into it), so declaring the whole range resolves both.
+"0x82973608" = { end = 0x829736F0 }

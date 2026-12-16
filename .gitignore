@@ -1,0 +1,57 @@
+# ---- pes13-nx ----
+# Datos del juego y todo lo derivado (NUNCA en git). Directorios anclados a la raíz para no tapar
+# carpetas homónimas de terceros (app/thirdparty/uam/generated, sdk/thirdparty/.../out, ...).
+/game/
+/local/
+/build/
+/out/
+/generated/
+/userdata/
+/references/
+/capturas/
+
+# Binarios del juego o derivados, en cualquier carpeta. Los archivos que la base ya versiona con
+# estas extensiones se añadieron con `git add -f` (commit de la base) y siguen versionados.
+*.iso
+*.xex
+*.xexp
+*.img
+*.sfd
+*.bin
+*.rdc
+*.gcno
+
+# ---- renut_nx_ultimate_base (4aecf2e2) ----
+# Game-derived content: never commit
+assets/
+app/assets/
+app/generated/*
+!app/generated/rexglue.cmake
+app/out/
+out/
+logs/
+# Build/temp
+*.log
+__pycache__/
+*.nro
+*.nso
+*.nacp
+*.elf
+*.mesp
+*.mesp.idx
+*.dksh
+*.ucode
+*.rgba
+*.mp4
+*.zip
+deko3d_shaders*.bin
+pipeline_list*.bin
+vfs_index*.bin
+tools/difftest/dp.*
+tools/difftest/shtool/obj/
+tools/difftest/shtool/bin/
+# PGO: solo los perfiles .gcda propios del port (sin código ni datos del juego)
+pgo/*
+*.stream
+# pes13-nx (2026-12-11): the PGO profile comes from the game's generated code: never in git
+pgo-inplace/*
