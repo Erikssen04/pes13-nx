@@ -18,6 +18,9 @@ bash /tmp/stage.sh
 
 # Limit parallel jobs by container RAM (~1.5 GB per job for large generated files / LTO)
 mem_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
+if [ "$mem_kb" -lt 6000000 ]; then
+    echo "WARNING: Docker only has $(( mem_kb / 1048576 )) GB RAM. At least 8 GB is recommended (Docker Desktop -> Settings -> Resources)."
+fi
 jobs_mem=$(( mem_kb / 1572864 ))
 [ "$jobs_mem" -ge 1 ] || jobs_mem=1
 JOBS="${PES13_JOBS:-$(nproc)}"

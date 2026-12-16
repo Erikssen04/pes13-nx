@@ -207,7 +207,7 @@ if [ ! -x "$UAM" ]; then
     tail -n 3 "$WORK/uam-build.log"
 fi
 [ -x "$UAM" ] || { echo "ERROR: uam binary not found after build." >&2; exit 1; }
-ln -sfn "$UAM" "$STAGE/out/deko3d_tools/uam-build/uam"
+ln -sfn "$UAM" "$STAGE/out/deko3d_tools/uam-build/uam" 2>/dev/null || cp -f "$UAM" "$STAGE/out/deko3d_tools/uam-build/uam"
 
 CODEGEN_STAMP="$( (echo "$SHA"
     cat "$SRC/app/renut_config.toml" "$SRC/app/renut_manifest.toml" "$SRC/app/overrides.toml" \
