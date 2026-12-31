@@ -95,7 +95,8 @@ IMAGE = os.path.join(ROOT, 'out', 'renut_image.bin')
 INDEX = os.path.join(ROOT, 'out', 'localize_index.json')
 LIST = os.path.join(APP, 'src', 'cpu', 'hot', 'localized.txt')
 BULK = os.path.join(APP, 'src', 'cpu', 'hot', 'localized_bulk.txt')
-BULK_SHARDS = os.path.join(APP, 'src', 'cpu', 'hot', 'bulk_shards.txt')
+# Not under app/: leaf_dead_stores.py takes a function named there for one that code outside the tree calls.
+BULK_SHARDS = os.path.join(ROOT, 'tools', 'bulk_shards.txt')
 
 
 def shard_count():
@@ -3432,7 +3433,7 @@ def key_of(root, opts):
 
 
 def fixed_shards():
-    """app/src/cpu/hot/bulk_shards.txt: {root: (shard, place in it)}, the split a PGO profile was recorded with. Empty
+    """tools/bulk_shards.txt: {root: (shard, place in it)}, the split a PGO profile was recorded with. Empty
     without the file or when it was made for another BANJO_HOT_SHARD_COUNT (then the split is by size, as before)."""
     try:
         lines = open(BULK_SHARDS, encoding='utf-8').read().split('\n')
