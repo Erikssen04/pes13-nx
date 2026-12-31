@@ -55,3 +55,4 @@ pgo/*
 *.stream
 # pes13-nx (2026-12-11): the PGO profile comes from the game's generated code: never in git
 pgo-inplace/*
+pgo-inplace.tgz

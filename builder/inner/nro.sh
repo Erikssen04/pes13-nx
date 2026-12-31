@@ -16,12 +16,12 @@ export PATH="/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH"
 tr -d '\r' < "$SRC/builder/inner/stage.sh" > /tmp/stage.sh
 bash /tmp/stage.sh
 
-# Limit parallel jobs by container RAM (~1.5 GB per job for large generated files / LTO)
+# Limit parallel jobs by container RAM (~1.2 GB per job: a hot shard takes about 1 GB, an LTO partition under 0.5 GB)
 mem_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
 if [ "$mem_kb" -lt 6000000 ]; then
     echo "WARNING: Docker only has $(( mem_kb / 1048576 )) GB RAM. At least 8 GB is recommended (Docker Desktop -> Settings -> Resources)."
 fi
-jobs_mem=$(( mem_kb / 1572864 ))
+jobs_mem=$(( mem_kb / 1258291 ))
 [ "$jobs_mem" -ge 1 ] || jobs_mem=1
 JOBS="${PES13_JOBS:-$(nproc)}"
 [ "$JOBS" -le "$jobs_mem" ] || JOBS=$jobs_mem
@@ -29,6 +29,15 @@ JOBS="${PES13_JOBS:-$(nproc)}"
 [ -f "$STAGE/app/generated/renut_init.cpp" ] || { echo "ERROR: generated code missing (host step did not finish)." >&2; exit 1; }
 [ -f "$STAGE/app/out/renut_switch/shader_cache_switch.cpp" ] || { echo "ERROR: shader cache missing." >&2; exit 1; }
 
+# An optional PGO profile: pgo-inplace.tgz in the root of the repository (never in git, see .gitignore). The container always
+# builds at /work/src_stage, the path GCC looks for in a profile, so one recorded by any builder run fits all of them.
+# PES13_PGO=off builds without it, PES13_PGO=generate makes the instrumented build that records a new one.
+if [ -f "$SRC/pgo-inplace.tgz" ] && ! cmp -s "$SRC/pgo-inplace.tgz" "$WORK/pgo-inplace.used.tgz"; then
+    rm -rf "$STAGE/pgo-inplace"
+    tar -C "$STAGE" -xzf "$SRC/pgo-inplace.tgz"
+    cp "$SRC/pgo-inplace.tgz" "$WORK/pgo-inplace.used.tgz"
+fi
+if [ -z "${PES13_PGO:-}" ] && ls "$STAGE"/pgo-inplace/*.gcda >/dev/null 2>&1; then PES13_PGO=use; fi
 PGO_FLAG="-DBANJO_PGO=${PES13_PGO:-off}"
 
 ICON_ARGS=()
@@ -51,6 +60,7 @@ if [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
         -DSASRT_HOT_IN_PLACE=ON \
         -DSASRT_HOT_GUARD_FORMS=OFF \
         -DBANJO_SWITCH_LTO=ON \
+        -DBANJO_SWITCH_LTO_JOBS="$JOBS" \
         "$PGO_FLAG" \
         "${ICON_ARGS[@]}" > "$WORK/cmake-nro.log" 2>&1 || {
             tail -n 40 "$WORK/cmake-nro.log" >&2
