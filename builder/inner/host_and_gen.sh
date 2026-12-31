@@ -17,6 +17,7 @@ GAME_IS_ISO="${PES13_GAME_IS_ISO:-0}"
 EXTRA_LANG_COUNT="${PES13_EXTRA_LANG_COUNT:-0}"
 
 # Prepare writable stage backed by read-only /src
+rm -f "$WORK/stage.fresh"
 tr -d '\r' < "$SRC/builder/inner/stage.sh" > /tmp/stage.sh
 bash /tmp/stage.sh
 
@@ -350,3 +351,6 @@ PYEOF
 else
     echo "[5/6] Data compression: skipped"
 fi
+
+# The stage is up to date: nro.sh, which runs next, need not go through every file of /src again.
+touch "$WORK/stage.fresh"

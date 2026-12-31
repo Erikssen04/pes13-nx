@@ -35,7 +35,9 @@ stage_entry() {
     elif [ -d "$src" ]; then
         [ -L "$dst" ] && rm -f "$dst"
         mkdir -p "$dst"
-        cp -rLu "$src/." "$dst/"
+        # Sixteen copies at a time: through a Windows or macOS bind mount almost all the time is waiting for each file.
+        (cd "$src" && find -L . -type d -print0) | (cd "$dst" && xargs -0 -r mkdir -p)
+        (cd "$src" && find -L . -type f -print0 | xargs -0 -r -P 16 -n 32 cp -Lu --parents -t "$dst")
     else
         [ -L "$dst" ] && rm -f "$dst"
         cp -fLu "$src" "$dst"
