@@ -12,11 +12,12 @@ BUILD_DIR="$WORK/build-nro"
 export DEVKITPRO=/opt/devkitpro
 export PATH="/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH"
 
-# Refresh the stage in case this step runs standalone (host_and_gen.sh has just done it when it leaves stage.fresh)
+# Refresh the stage: the tools of this image, and the sources unless host_and_gen.sh has just copied them (stage.fresh)
+tr -d '\r' < "$SRC/builder/inner/stage.sh" > /tmp/stage.sh
 if [ -f "$WORK/stage.fresh" ]; then
     rm -f "$WORK/stage.fresh"
+    PES13_STAGE_TOOLS_ONLY=1 bash /tmp/stage.sh
 else
-    tr -d '\r' < "$SRC/builder/inner/stage.sh" > /tmp/stage.sh
     bash /tmp/stage.sh
 fi
 
