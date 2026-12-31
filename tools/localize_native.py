@@ -95,6 +95,7 @@ IMAGE = os.path.join(ROOT, 'out', 'renut_image.bin')
 INDEX = os.path.join(ROOT, 'out', 'localize_index.json')
 LIST = os.path.join(APP, 'src', 'cpu', 'hot', 'localized.txt')
 BULK = os.path.join(APP, 'src', 'cpu', 'hot', 'localized_bulk.txt')
+BULK_SHARDS = os.path.join(APP, 'src', 'cpu', 'hot', 'bulk_shards.txt')
 
 
 def shard_count():
@@ -3430,6 +3431,29 @@ def key_of(root, opts):
     return 'banjo_cpu_native_' + (root if root.startswith('sub_') else re.sub(r'^rex_', '', root).lower())[:56]
 
 
+def fixed_shards():
+    """app/src/cpu/hot/bulk_shards.txt: {root: (shard, place in it)}, the split a PGO profile was recorded with. Empty
+    without the file or when it was made for another BANJO_HOT_SHARD_COUNT (then the split is by size, as before)."""
+    try:
+        lines = open(BULK_SHARDS, encoding='utf-8').read().split('\n')
+    except OSError:
+        return {}
+    split, count = {}, None
+    for line in lines:
+        words = line.split('#')[0].split()
+        if not words:
+            continue
+        if words[0] == 'shards':
+            count = int(words[1])
+            continue
+        for address in words[1:]:
+            split[f'sub_{address}'] = (int(words[0]), len(split))
+    if count != SHARDS or any(k >= SHARDS for k, _ in split.values()):
+        print(f'localize_native: bulk_shards.txt is for {count} shards, not {SHARDS}: split by size')
+        return {}
+    return split
+
+
 def write_list(entries, out_dir, bulk=()):
     """banjo_hot_all.h (the copies) and banjo_hot_list.inc (one BANJO_HOT_HOOK line each) for banjo_hot_guest.cpp;
     banjo_hot_bulk_<k>.inc (the bulk list's headers and BANJO_HOT_HOOK_BULK lines) for banjo_hot_shard_<k>.cpp."""
@@ -3448,7 +3472,8 @@ def write_list(entries, out_dir, bulk=()):
     shards = [[0, []] for _ in range(SHARDS)]
     # Game-code idea 80: the PGO run's busiest copies first, all into shard 0 (in the order of their activity).
     pinned = []
-    if PGO_SHARD > 0 and SHARDS > 1 and os.path.isdir(PGO_DIR):
+    fixed = fixed_shards()
+    if not fixed and PGO_SHARD > 0 and SHARDS > 1 and os.path.isdir(PGO_DIR):
         try:
             import pgo_activity
             act, _, _ = pgo_activity.activity(PGO_DIR, GEN)
@@ -3460,9 +3485,14 @@ def write_list(entries, out_dir, bulk=()):
                   key=lambda e: -os.path.getsize(os.path.join(out_dir, f'n_{identifier(e[0])}.h')))
     if pinned:
         print(f'localize_native: the {len(pinned)} busiest copies of the PGO run in shard 0 (game-code idea 80)')
+    if fixed:  # the listed copies first, each in its shard and place; then the others by size
+        rest.sort(key=lambda e: fixed[e[0]][1] if e[0] in fixed else len(fixed))
+        print(f'localize_native: {sum(e[0] in fixed for e in rest)} of {len(rest)} bulk copies in the shard '
+              f'bulk_shards.txt gives them')
     for k_order, (root, opts, what) in enumerate(pinned + rest):
         rid = identifier(root)
-        shard = shards[0] if k_order < len(pinned) else min(shards, key=lambda s: s[0])
+        shard = (shards[0] if k_order < len(pinned) else shards[fixed[root][0]] if root in fixed
+                 else min(shards, key=lambda s: s[0]))
         shard[0] += os.path.getsize(os.path.join(out_dir, f'n_{rid}.h'))
         desc = ('Bulk localized copy of %s: %s' % (root, what)).replace('\\', '/').replace('"', "'")
         shard[1] += [f'#include "n_{rid}.h"',
