@@ -238,6 +238,7 @@ $EnvArgs = @(
     "-e", "PES13_SKIP_CODEGEN=$(if ($SkipCodegen) { 1 } else { 0 })"
 )
 if ($Jobs -gt 0) { $EnvArgs += @("-e", "PES13_JOBS=$Jobs") }
+if ($env:PES13_PGO) { $EnvArgs += @("-e", "PES13_PGO=$($env:PES13_PGO)") }  # off, use or generate (builder/inner/nro.sh)
 
 # Steps 1-3, 5: Host tools, ISO/language extraction, codegen, shaders, optional ZXC compression
 $dockerArgs1 = @("run", "--rm", "--platform", "linux/amd64") + $EnvArgs + $VolArgs + @(

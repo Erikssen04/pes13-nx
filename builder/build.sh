@@ -240,6 +240,7 @@ ENV_ARGS=(
     -e "PES13_SKIP_CODEGEN=$SKIP_CODEGEN"
 )
 [ -n "$JOBS" ] && ENV_ARGS+=(-e "PES13_JOBS=$JOBS")
+[ -n "${PES13_PGO:-}" ] && ENV_ARGS+=(-e "PES13_PGO=$PES13_PGO")  # off, use or generate (builder/inner/nro.sh)
 
 # Step 1-3, 5: Host tools, ISO/language extraction, codegen, shaders, optional ZXC compression
 docker run --rm --platform linux/amd64 \
