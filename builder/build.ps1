@@ -29,7 +29,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$TOOLS_IMAGE = "pes13-nx-tools:1"
+$TOOLS_IMAGE = "pes13-nx-tools:2"
 $DEVKIT_IMAGE = "pes13-nx-devkit:1"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -107,6 +107,11 @@ if ($DeleteCache) {
     foreach ($it in $items) {
         try { Remove-Item -LiteralPath $it.FullName -Recurse -Force -ErrorAction Stop }
         catch { $failed++; Write-Host "  could not delete $($it.Name): $($_.Exception.Message)" }
+    }
+    if (Get-Command docker -ErrorAction SilentlyContinue) {
+        $Sha = [System.Security.Cryptography.SHA256]::Create()
+        $Id = -join ($Sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes((Resolve-Path -LiteralPath $full).Path.ToLowerInvariant()))[0..5] | ForEach-Object { $_.ToString("x2") })
+        foreach ($d in @("src_stage", "build-nro", "host-tools", "shaders")) { & docker volume rm -f "pes13-nx-$Id-$d" 2>$null | Out-Null }
     }
     if ($failed -gt 0) { Fail "$failed item(s) could not be deleted (is Docker still using them?). Close them and try again." }
     Write-Host "Build cache deleted ($gb GB freed)."
@@ -192,11 +197,21 @@ if ($Icon) {
     Copy-Item -LiteralPath $Icon -Destination (Join-Path $WorkDir "icon.in") -Force
 }
 
+# The heavy folders of the build cache live in Docker volumes: thousands of small files read and written through a Windows
+# or macOS folder mounted into Docker are some 60 times slower. The rest (icon, game files, the finished NRO) stays in the cache folder.
+$Sha = [System.Security.Cryptography.SHA256]::Create()
+$Id = -join ($Sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($WorkDir.ToLowerInvariant()))[0..5] | ForEach-Object { $_.ToString("x2") })
+$CacheVols = @()
+foreach ($d in @("src_stage", "build-nro", "host-tools", "shaders")) {
+    if ($Clean -and $d -ne "host-tools") { & docker volume rm -f "pes13-nx-$Id-$d" 2>$null | Out-Null }
+    $CacheVols += @("-v", "pes13-nx-$Id-${d}:/work/$d")
+}
+
 # Prepare Docker volume mounts and environment
 $VolArgs = @(
     "-v", "${RepoRoot}:/src:ro",
     "-v", "${WorkDir}:/work"
-)
+) + $CacheVols
 if ($GameIsIso -eq 1) {
     $VolArgs += @("-v", "${SourceFull}:/game_in.iso:ro")
 } else {
@@ -216,6 +231,7 @@ if ($ExtraLangSource) {
 }
 
 $EnvArgs = @(
+    "-e", "PES13_STAGE_COPY=1",
     "-e", "PES13_GAME_IS_ISO=$GameIsIso",
     "-e", "PES13_EXTRA_LANG_COUNT=$ExtraIdx",
     "-e", "PES13_COMPRESS=$CompressData",
@@ -234,7 +250,8 @@ if ($code -ne 0) { Fail "Host tools / codegen / shaders step failed (exit $code)
 # Step 4: Compile pes13-nx.nro with devkitA64
 $dockerArgs2 = @("run", "--rm", "--platform", "linux/amd64") + $EnvArgs + @(
     "-v", "${RepoRoot}:/src:ro",
-    "-v", "${WorkDir}:/work",
+    "-v", "${WorkDir}:/work"
+) + $CacheVols + @(
     "-w", "/work", $DEVKIT_IMAGE,
     "sh", "-c", "tr -d '\r' < /src/builder/inner/nro.sh > /tmp/step && exec bash /tmp/step"
 )
@@ -245,7 +262,7 @@ if ($code -ne 0) { Fail "Switch .nro build step failed (exit $code)." }
 # 6. Assemble SD card folder (<OutDir>\switch\pes13-nx\)
 # ---------------------------------------------------------------------------------------------------------------
 Write-Host "[6/6] Assembling SD card folder ($SdDir)..."
-$BuiltNro = Join-Path $WorkDir "build-nro\renut.nro"
+$BuiltNro = Join-Path $WorkDir "pes13-nx.nro"
 if (-not (Test-Path -LiteralPath $BuiltNro -PathType Leaf)) { Fail "Built NRO not found: $BuiltNro" }
 Copy-Item -LiteralPath $BuiltNro -Destination (Join-Path $SdDir "pes13-nx.nro") -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $SdDir "logs") | Out-Null

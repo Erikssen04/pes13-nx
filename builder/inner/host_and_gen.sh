@@ -212,7 +212,7 @@ ln -sfn "$UAM" "$STAGE/out/deko3d_tools/uam-build/uam" 2>/dev/null || cp -f "$UA
 CODEGEN_STAMP="$( (echo "$SHA"
     cat "$SRC/app/renut_config.toml" "$SRC/app/renut_manifest.toml" "$SRC/app/overrides.toml" \
         "$SRC/app/config/renut_funcs.toml" "$SRC/app/config/renut_hooks.toml" \
-        "$SRC/tools/post_codegen.py" 2>/dev/null) | sha256sum | awk '{print $1}' )"
+        "$SRC"/tools/*.py "$(command -v retoques || true)" 2>/dev/null) | sha256sum | awk '{print $1}' )"
 
 if [ "$SKIP_CODEGEN" = "1" ] && [ -f "$STAGE/app/generated/renut_init.cpp" ]; then
     echo "[3/6] Codegen: skipped (--skip-codegen)"

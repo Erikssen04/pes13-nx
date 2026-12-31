@@ -82,4 +82,6 @@ if [ -f "$BUILD_DIR/renut" ]; then
     python3 "$STAGE/tools/tests/exception_entry_reach_test.py" "$BUILD_DIR/renut"
 fi
 
+# The folder of this build may be a Docker volume: the host takes the NRO from the build cache itself.
+cp -f "$BUILD_DIR/renut.nro" "$WORK/pes13-nx.nro"
 echo "  pes13-nx.nro: $(stat -c%s "$BUILD_DIR/renut.nro") bytes, $(( $(date +%s) - t0 )) s"

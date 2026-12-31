@@ -19,7 +19,9 @@ mkdir -p "$STAGE/app/assets" "$STAGE/app/generated" "$STAGE/app/out/renut_switch
 # Detect symlink support once and fall back to dereferenced copy/update when symlinks are disallowed.
 CAN_SYMLINK=0
 rm -f "$STAGE/.symlink_test"
-if ln -sfn "$SRC/app" "$STAGE/.symlink_test" 2>/dev/null; then
+# PES13_STAGE_COPY=1 (Windows, macOS: the stage is in a Docker volume): copy too, a link would read every header through
+# the slow bind mount of /src again.
+if [ "${PES13_STAGE_COPY:-0}" != "1" ] && ln -sfn "$SRC/app" "$STAGE/.symlink_test" 2>/dev/null; then
     CAN_SYMLINK=1
     rm -f "$STAGE/.symlink_test"
 fi
