@@ -97,7 +97,7 @@ def all_functions(gen, named):
     sub_X: a sub_X also called from a named function would miss that caller's needs)."""
     out = {}
     for path in sorted(glob.glob(os.path.join(gen, '*_recomp.*.cpp'))):
-        lines = open(path, encoding='utf-8').read().split('\n')
+        lines = [sys.intern(x) for x in open(path, encoding='utf-8').read().split('\n')]  # equal lines kept once (memory)
         i = 0
         while i < len(lines):
             m = NAMED_HEAD.match(lines[i])
@@ -348,10 +348,10 @@ def chunks_of(lines):
             continue
         m = lds.COMMENT.match(line)
         if m:
-            out.append((m.group(1), []))
+            out.append((sys.intern(m.group(1)), []))
             continue
         if out and line.strip():
-            out[-1][1].append((k, line.strip()))
+            out[-1][1].append((k, sys.intern(line.strip())))
     return out
 
 

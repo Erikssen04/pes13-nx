@@ -45,12 +45,17 @@ NORETURN = ['82BB59B0', '822B27A0', '822B8648', '82BAEAB8', '82BB1130', '82BB4AE
             'rex_exit_1', 'rex_ExitThread']
 
 
+_SAME = {}
+
+
 def instructions(lines):
+    # One tuple for equal instructions: the whole program is kept in memory (pes13: 1.3 million of them).
     out = []
     for line in lds.resolve_stubs(lines):
         m = lds.COMMENT.match(line)
         if m:
-            out.append((m.group(1), m.group(2).strip()))
+            t = (sys.intern(m.group(1)), sys.intern(m.group(2).strip()))
+            out.append(_SAME.setdefault(t, t))
     return out
 
 
@@ -175,7 +180,8 @@ def main():
     bodies = dcd.all_functions(a.gen, named)
     names = {v: k for k, v in named.items()}
     parsed = {}
-    for addr, (path, lines) in bodies.items():
+    for addr in list(bodies):
+        path, lines = bodies.pop(addr)  # not read again: freed as it goes
         nodes = lds.parse_function(lines)
         chunks = dcd.chunks_of(lines)
         dcd.fix_named_calls(nodes, chunks, named, hooked_named)

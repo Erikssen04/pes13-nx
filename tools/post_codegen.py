@@ -48,14 +48,18 @@ tools/codegen_stamp.py): generate the code again first. RENUT_POST_CODEGEN_STRIC
   python tools/post_codegen.py [--gen <generated folder>]
 """
 import glob
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import codegen_stamp  # noqa: E402  (port 762)
+import par_map  # noqa: E402
 
 
 def gen_file(gen, suffix):
@@ -114,15 +118,138 @@ def module_folders(gen, scratch):
 LR_WRITE_SAME_ALL = os.environ.get('RENUT_LR_WRITE_SAME_ALL', '1') != '0'  # game-code idea 93
 
 
+# Build time (pes-rapido): the steps that treat each <project>_recomp.N.cpp and hot/n_* file on its own. Proven, not read:
+# each was run on a whole tree and on the same tree split in 2 and in 4, and gave the same files byte for byte (the common
+# headers the same in every part), and its code read: indirect_calls.py, guest_cas.py and inline_memcalls.py also passed
+# but gather something over the whole tree (promotion targets, isync count, memcpy's address), so they are not here. A step
+# that is changed to look across files must leave this list.
+PER_FILE = frozenset("""
+loop_barriers.py direct_calls.py guest_fences.py vec_byteswap.py ro_constants.py float_loads.py frame_traffic.py
+loop_locals.py leaf_locals.py vperm_one_source.py fp_sign_ops.py single_floats.py vec_unaligned_stores.py
+vec_lane_index.py vec_cvt_fixed.py vec_prefetch_line.py vec_lvlx_splat.py vec_shift_whole.py ro_constants_cfg.py
+flush_hoist.py vupkd3d_neon.py vmx_float_macros.py fma_single.py fnm_sign.py ssasr_float_loose.py near_exact.py
+prefetch_ahead.py silent_stores.py r1_local.py vsel_neon.py hot_layout.py store_cards.py stack_forward.py
+pch_no_volatile.py pch_cold_traps.py pch_neon_shuffles.py card_groups.py vec_dp_merge.py dot_merge.py
+vec_unaligned_loads.py vec_const_fold.py vec_dcbz_zva.py byte_loops.py interlocked.py r1_full_writes.py double_stores.py
+single_stores.py tail_calls.py ssasr_loose_barriers.py ssasr_stale_census.py
+""".split())
+QUEUE = []  # consecutive per-file steps not run yet (flush)
+GEN_NOW = None  # the tree main() works on
+FRESH = False  # ... and whether no step has been over it (codegen_stamp.state)
+# Steps with a Rust version (tools/retoques: same options, same output files, on every core). RETOQUES_RUST=0: the
+# Python ones. No silent fallback: a missing or failing binary stops the build (the tree may be half rewritten).
+RUST_STEPS = ('r1_preserve.py', 'lr_preserve.py', 'stack_stores.py', 'leaf_dead_stores.py', 'dead_ctx_defs.py')
+
+
+def step_command(args):
+    name = os.path.basename(args[0])
+    if name not in RUST_STEPS or os.environ.get('RETOQUES_RUST', '1') == '0':
+        return [sys.executable, *args]
+    binary = os.environ.get('RETOQUES_BIN') or shutil.which('retoques')
+    if not binary or not os.path.isfile(binary):
+        sys.exit(f'post_codegen: {name}: the retoques binary is missing ({binary or "not in PATH"}). Rebuild the tools '
+                 'image, or set RETOQUES_RUST=0 for the Python steps.')
+    return [binary, name[:-3], *args[1:]]
+
+
 def run(*args):
+    # Consecutive per-file steps are queued and run together (flush; RENUT_POST_JOBS=1: in a row). pes-rapido.s other
+    # shortcut skips the --restore runs on freshly generated code (RENUT_POST_SKIP_RESTORE=0: runs them). A wrapper
+    # that replaced run (one that keeps checkpoints) gets
+    # every step finished when its call returns, so nothing is queued then.
+    if FRESH and '--restore' in args and os.environ.get('RENUT_POST_SKIP_RESTORE', '1') == '1':
+        # Nothing to take back out of freshly generated code (proven on the full PES tree: the same files with and
+        # without these runs; RENUT_POST_SKIP_RESTORE=0 runs them).
+        return
+    if (run is RUN_ALONE and GEN_NOW and os.path.basename(args[0]) in PER_FILE and jobs() > 1
+            and any(a == GEN_NOW or str(a).startswith(GEN_NOW + os.sep) for a in args[1:])):
+        QUEUE.append(args)
+        return
+    flush()
+    run_one(*args)
+
+
+def jobs():
+    """How many processes a per-file batch runs in (par_map.jobs: RENUT_POST_JOBS, default one per processor this
+    container may use, at most 8 and two per free GB); 1 without fork."""
+    import multiprocessing
+    return par_map.jobs() if 'fork' in multiprocessing.get_all_start_methods() else 1
+
+
+def flush():
+    """The queued per-file steps in one go (tools/post_batch.py): a few processes, each with its share of the tree in
+    memory, through all of them. It writes nothing unless every part finishes and agrees; then, and for a single queued
+    step's failure, they run one by one."""
+    batch, QUEUE[:] = list(QUEUE), []
+    if not batch:
+        return
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as f:
+        json.dump(batch, f)
+    start = time.monotonic()
+    done = subprocess.run([sys.executable, tool('post_batch.py'), GEN_NOW, str(jobs()), f.name], cwd=ROOT)
+    os.remove(f.name)
+    if done.returncode != 0:
+        print(f'post_codegen: these {len(batch)} steps run one by one instead', flush=True)
+        for left in glob.glob(os.path.join(GEN_NOW, '*.batchpart')) + glob.glob(os.path.join(GEN_NOW, 'hot', '*.batchpart')):
+            os.remove(left)  # (a batch killed half way; nothing of it was renamed into place)
+        for args in batch:
+            run_one(*args)
+        return
+    print(f'post_codegen: step batch of {len(batch)} ({", ".join(os.path.basename(a[0]) for a in batch)}) '
+          f'{time.monotonic() - start:.1f} s', flush=True)
+
+
+def run_one(*args):
     # Port 683 (prototype-nx, 2026-11-27, build time): each step's time, to find the slow ones (a whole post_codegen took
     # 2311 s against the generator's 124 s there). Grep the build log for "post_codegen: step". Prints only.
     start = time.monotonic()
-    result = subprocess.run([sys.executable, *args], cwd=ROOT)
+    command = step_command(args)
+    result = subprocess.run(command, cwd=ROOT)
     print(f'post_codegen: step {os.path.basename(args[0])} {" ".join(a for a in args[1:] if a.startswith("--"))} '
           f'{time.monotonic() - start:.1f} s', flush=True)
     if result.returncode != 0:
-        sys.exit(f'post_codegen: {os.path.basename(args[0])} failed ({result.returncode})')
+        how = '' if command[0] == sys.executable else ' (Rust; RETOQUES_RUST=0 runs the Python step)'
+        sys.exit(f'post_codegen: {os.path.basename(args[0])} failed ({result.returncode}){how}')
+
+
+RUN_ALONE = run  # (run_pair: a wrapper that replaced run, e.g. one that keeps checkpoints, gets both steps one by one)
+
+
+def memory_free_gb():
+    """MemAvailable of the machine (Linux, the Docker builder); 0 where it cannot be read."""
+    try:
+        with open('/proc/meminfo', encoding='ascii') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) / 1048576
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def run_pair(first, second):
+    """Build time (pes-rapido): two steps that only READ the tree and write to different folders (tools/r1_preserve.py's
+    strict and assumed proofs), at the same time. One after the other when the machine has under
+    RENUT_POST_PARALLEL_GB (default 11) GB free (each takes several GB on a full tree), or RENUT_POST_PARALLEL=0."""
+    rust = os.environ.get('RETOQUES_RUST', '1') != '0'
+    need = float(os.environ.get('RENUT_POST_PARALLEL_GB', '3' if rust else '11'))  # (the Rust proof: under 1 GB each)
+    flush()
+    if run is not RUN_ALONE or os.environ.get('RENUT_POST_PARALLEL', '1') == '0' or memory_free_gb() < need:
+        run(*first)
+        run(*second)
+        return
+    start = time.monotonic()
+    both = [subprocess.Popen(step_command(args), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            for args in (first, second)]
+    failed = []
+    for args, process in zip((first, second), both):
+        out = process.communicate()[0]
+        sys.stdout.write(out.decode('utf-8', 'replace'))
+        print(f'post_codegen: step {os.path.basename(args[0])} (together) {time.monotonic() - start:.1f} s', flush=True)
+        if process.returncode != 0:
+            failed.append(f'{os.path.basename(args[0])} failed ({process.returncode})')
+    if failed:
+        sys.exit('post_codegen: ' + ', '.join(failed))
 
 
 def game_xex():
@@ -182,7 +309,7 @@ def per_game_list(name, step):
 
 
 def main():
-    global IMAGE
+    global IMAGE, GEN_NOW, FRESH
     gen = sys.argv[sys.argv.index('--gen') + 1] if '--gen' in sys.argv else GEN
     scratch = os.path.abspath(gen) != os.path.abspath(GEN)  # a copy for measurements: no flavour file
     # Port 692: --image / --xex, a game's other module (its own image dump and XEX; module_passes).
@@ -207,6 +334,7 @@ def main():
     # Port 762: code that other versions of these steps have been over (looked at before the first step changes it).
     tools_now = codegen_stamp.digest(os.path.join(ROOT, 'tools'))
     tree = codegen_stamp.state(gen, tools_now)
+    GEN_NOW, FRESH = gen, tree == 'fresh'
     if tree == 'other':
         print(codegen_stamp.WARNING, flush=True)
         if os.environ.get('RENUT_POST_CODEGEN_STRICT') == '1':
@@ -383,13 +511,15 @@ def main():
         if LR_WRITE_SAME_ALL:
             run(tool('lr_preserve.py'), '--gen', gen, '--out', os.path.join(ROOT, 'out', 'cpu_aggressive_proofs'),
                 '--assume-indirect', '--validate-indirect', IMAGE, '--rewrite')
-        run(tool('r1_preserve.py'), '--gen', gen, '--out', os.path.join(ROOT, 'out', 'cpu_aggressive_proofs', 'strict'))
+        early = [tool('r1_preserve.py'), '--gen', gen, '--out', os.path.join(ROOT, 'out', 'cpu_aggressive_proofs', 'strict')]
         # renut-ultimate (2026-12-10, game-code idea 111): the proof under the generated code's own assumption
         # (REX_R1_ASSUMED: indirect calls, imports and hooks return with r1 unchanged), before the copies, which take
         # it for their r1 reloads (idea 81) and returns (idea 99). RENUT_LOCALIZE_R1_ASSUMED=0: the strict one only.
         if os.environ.get('RENUT_LOCALIZE_R1_ASSUMED', '1') != '0':
-            run(tool('r1_preserve.py'), '--gen', gen, '--out',
-                os.path.join(ROOT, 'out', 'cpu_aggressive_proofs', 'assumed_early'), '--indirect-preserve')
+            run_pair(early, [tool('r1_preserve.py'), '--gen', gen, '--out',
+                             os.path.join(ROOT, 'out', 'cpu_aggressive_proofs', 'assumed_early'), '--indirect-preserve'])
+        else:
+            run(*early)
         # renut-ultimate (2026-12-13, game-code ideas 174 to 178): the lines a guest pointer's target is about to miss, asked
         # for at the pointer's load (app/src/cpu/hot/prefetch_ahead.txt, a game's own, from its cache-miss census). Here, so
         # that the liveness below and the copies see the statements.
@@ -435,12 +565,12 @@ def main():
     # cpu_aggressive E: r1 as a local mirror in the functions where it compiles cheaper (app/config/r1_local_choice.json),
     # on the whole-program proof that callees return with r1 unchanged. REX_R1_CHECK (PC verify) tests the assumed
     # calls, REX_R1_STRICT reloads after them, REX_R1_LOCAL_OFF is the original code.
-    run(tool('r1_preserve.py'), '--gen', gen, '--out', os.path.join(proofs, 'strict'))
+    strict = [tool('r1_preserve.py'), '--gen', gen, '--out', os.path.join(proofs, 'strict')]
     # blur-nx (2026-11-13, near-exact #9): with BLUR_NX_R1_ASSUME=1 in the environment, the assumed proof also takes a
     # function as preserving unless its own body fails (r1_preserve.py --near-exact); the strict one stays a proof, so
     # REX_R1_CHECK (PC) tests every call the assumption covers.
-    run(tool('r1_preserve.py'), '--gen', gen, '--out', os.path.join(proofs, 'assumed'), '--indirect-preserve',
-        *(['--near-exact'] if os.environ.get('BLUR_NX_R1_ASSUME') == '1' else []))
+    run_pair(strict, [tool('r1_preserve.py'), '--gen', gen, '--out', os.path.join(proofs, 'assumed'), '--indirect-preserve',
+                      *(['--near-exact'] if os.environ.get('BLUR_NX_R1_ASSUME') == '1' else [])])
     if per_game_list('r1_local_choice.json', 'r1_local.py'):  # port 747
         run(tool('r1_local.py'), '--gen', gen, '--proof-strict', os.path.join(proofs, 'strict', 'r1_preserve.json'),
             '--proof-assumed', os.path.join(proofs, 'assumed', 'r1_preserve.json'),
@@ -495,6 +625,7 @@ def main():
     # blur-nx (2026-11-16, the 15 ms batch, CG-26): the files that write the guest FPSCR keep -ftrapping-math when the
     # rest gets -fno-trapping-math (a port's CMake option: Blur's BLUR_NO_TRAPPING_MATH); last, on the final text.
     run(tool('fp_env_files.py'), '--gen', gen)
+    flush()
     if scratch:
         print(f'post_codegen: optimised codegen steps done on {gen}')
         return
@@ -543,6 +674,7 @@ def main():
     # exclusives on the Switch.
     run(tool('interlocked.py'), '--gen', gen)
     run(tool('silent_stores.py'), '--gen', gen, '--apply')  # game-code idea 215
+    flush()
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))

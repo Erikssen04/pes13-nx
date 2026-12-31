@@ -31,6 +31,7 @@ breaks the game visibly. REX_LEAF_DEAD_KEEP (BANJO_GEN_LEAF_DEAD=OFF) writes the
 """
 import argparse
 import collections
+import functools
 import glob
 import os
 import re
@@ -98,6 +99,9 @@ def address_operand(op):
     return 0 if reg in ('r0', '0') else regs(reg)
 
 
+# Build time (pes-rapido): the same instructions repeat over and over (a full tree has millions of them and every tool
+# parses every function again): each (mnemonic, operands) pair is worked out once. Pure: only its two texts.
+@functools.lru_cache(maxsize=None)
 def defuse(mn, operands):
     """(written, read) register masks of one guest instruction; unknown forms read everything and write nothing."""
     base = mn.rstrip('.').rstrip('+-')
@@ -247,11 +251,14 @@ def hook_block(chunk, k, node, targets):
     return k
 
 
+_MASKS = {}
+
+
 class Node:
     __slots__ = ('use', 'defn', 'succ', 'exit', 'call', 'tail')
 
     def __init__(self, use, defn):
-        self.use, self.defn = use, defn
+        self.use, self.defn = _MASKS.setdefault(use, use), _MASKS.setdefault(defn, defn)  # equal masks kept once
         self.succ = []
         self.exit = False
         self.call = None      # (address, known) of a direct call: known = __imp__ (unhooked)
@@ -298,6 +305,9 @@ def parse_function(lines):
             for k, line in enumerate(chunk):
                 if k < skip_to:
                     continue
+                # Build time (pes-rapido): every test below needs a call, a goto or a return in the line.
+                if '(' not in line and 'goto' not in line and 'return' not in line:
+                    continue
                 # fable2-nx (2026-11-13): the generator's setjmp / longjmp (ppc_setjmp / ppc_longjmp, keyed by the guest
                 # jmp_buf address in r3) read the registers but have no "(ctx, base)": the r3 write before a longjmp was
                 # left out as dead (Fable 2's Lua error throw, ProcessAndProcessAndProcess158_82BCCB88: abort() in
@@ -317,7 +327,7 @@ def parse_function(lines):
                     continue
                 if 'REX_CALL_INDIRECT' in line or 'REX_PROMOTED' in line or 'ppc_trap' in line:
                     node.use = ALL
-                for m in OTHER_CALL.finditer(line):
+                for m in (OTHER_CALL.finditer(line) if '(ctx, base)' in line else ()):
                     name = m.group(1)
                     if re.match(r'^(?:__imp__)?sub_[0-9A-F]{8}$', name):
                         continue
@@ -325,7 +335,7 @@ def parse_function(lines):
                         node.use |= R(0) | R(11) | R(12)
                     else:
                         node.use = ALL
-                c = CALL.search(line)
+                c = CALL.search(line) if '(ctx, base)' in line else None
                 if c:
                     # (an inline leaf, REX_INL(sub_X), runs a copy of sub_X's own body: a known call, as __imp__sub_X)
                     node.call = (int(c.group(2), 16),
@@ -364,7 +374,7 @@ def functions(gen):
     """address -> (file, list of body lines) for every function of the tree."""
     out = {}
     for path in sorted(glob.glob(os.path.join(gen, '*_recomp.*.cpp'))):
-        lines = open(path, encoding='utf-8').read().split('\n')
+        lines = [sys.intern(x) for x in open(path, encoding='utf-8').read().split('\n')]  # equal lines kept once (memory)
         i = 0
         while i < len(lines):
             m = HEAD.match(lines[i])
@@ -415,6 +425,16 @@ HAND_LIST = os.path.normcase(os.path.join(ROOT, 'app', 'src', 'cpu', 'hot', 'han
 TOML_NONCALLING_ARRAYS = ('non_volatile_as_local_exclude', 'non_argument_as_local_keep', 'non_volatile_as_local_keep')
 
 
+# (not a digit separator, 0x8200'0000: a ' right after a letter or a digit opens nothing)
+NOT_CODE = re.compile(r'''//[^\n]*|/\*(?:.*?\*/|.*)|"(?:\\.|\\\Z|[^"\\\n])*["\n]?|(?<![^\W_])'(?:\\.|\\\Z|[^'\\\n])*['\n]?''', re.S)
+NOT_NEWLINE = re.compile(r'[^\n]')
+
+
+def blank_match(m):
+    t = m.group(0)
+    return NOT_NEWLINE.sub(' ', t) if '\n' in t else ' ' * len(t)
+
+
 def calling_text(path, text):
     """ssasr-nx (loads batch M3): `text` with the mentions that cannot call blanked (same length): a toml's code
     generator keep / exclude arrays; C++ comments, string and character literals and kNative_<address> names;
@@ -460,28 +480,11 @@ def calling_text(path, text):
         return s
     if not path.endswith(('.cpp', '.h', '.hpp', '.inc', '.c')):
         return text
-    out = []
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        if text.startswith('//', i):
-            j = text.find('\n', i)
-            j = n if j < 0 else j
-        elif text.startswith('/*', i):
-            j = text.find('*/', i + 2)
-            j = n if j < 0 else j + 2
-        elif c in '"\'' and not (c == '\'' and i > 0 and text[i - 1].isalnum()):  # (not a digit separator: 0x8200'0000)
-            j = i + 1
-            while j < n and text[j] != c and text[j] != '\n':
-                j += 2 if text[j] == '\\' else 1
-            j = min(n, j + 1)
-        else:
-            out.append(c)
-            i += 1
-            continue
-        out.append(re.sub(r'[^\n]', ' ', text[i:j]))
-        i = j
-    return re.sub(r'\bkNative_[0-9A-Fa-f]{8}\b', lambda m: ' ' * len(m.group(0)), ''.join(out))
+    # Build time (pes-rapido): one regular expression instead of a loop over every character of every source file
+    # (seconds in every tool that calls address_taken). Same text out: a // comment to the end of its line, a /* */
+    # one, a string or character literal up to its closing quote or the end of its line, blanked but for the newlines.
+    text = NOT_CODE.sub(blank_match, text)
+    return re.sub(r'\bkNative_[0-9A-Fa-f]{8}\b', lambda m: ' ' * len(m.group(0)), text)
 # sasrt-nx (2026-11-11, port 74; its idea 37): every function's LiveOut, for tools/localize_native.py (a copy writes back
 # at a return only the volatile registers a caller can read).
 LIVE_OUT_JSON = os.path.join(ROOT, 'out', 'leaf_live_out.json')

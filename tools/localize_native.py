@@ -54,11 +54,21 @@ switches them all (each also has its own key).
   python tools/localize_native.py --survey sub_82949790 [more ...]         what a copy of each would look like
 """
 import argparse
+import array
+import bisect
+import concurrent.futures
+import contextlib
+import functools
+import gc
 import glob
+import io
+import itertools
 import json
+import multiprocessing
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reg_liveness as reg_liveness_mod  # noqa: E402  (sasrt-nx 2026-11-12, stage 1; port 121: tools/reg_liveness.py)
@@ -213,6 +223,10 @@ def live_out_keep(name):
     if mask is None and vmask is None and not exit_abi:
         return None
 
+    made = _keeps.get((mask, vmask, exit_abi))
+    if made is not None:
+        return made
+
     def keep(reg):
         if reg.startswith('v') and reg[1:].isdigit():
             return True if vmask is None else bool(vmask >> (64 + int(reg[1:])) & 1)
@@ -239,7 +253,11 @@ def live_out_keep(name):
         if n > 13 or (n == 1 and not RESULTS_LIVE_OUT):
             return True
         return (mask is None or bool(mask >> (32 + n) & 1)) and (vmask is None or bool(vmask >> (32 + n) & 1))
-    return keep
+    made = _keeps[(mask, vmask, exit_abi)] = functools.lru_cache(maxsize=None)(keep)
+    return made
+
+
+_keeps = {}
 
 
 BULK_SLOT = 9999  # past PPCContext::host_counters: the guard's countdown is the hook's own (banjo_hot_guest.h)
@@ -432,6 +450,9 @@ CONST_ARGS = os.environ.get('SASRT_LOCALIZE_CONST_ARGS', '1') != '0'  # port 74,
 CONST_ARG_FORCED = [0]
 
 
+REG_DEF = re.compile(r'^\t((?:ctx\.)?r\d+|ll_r\d+)\.[us](?:8|16|32|64) = ')
+
+
 def loop_info(lines):
     """(indices of loop-carried pointer loads, indices of the barrier lines of straight counted loops) of one function's lines."""
     labels = {}
@@ -445,17 +466,24 @@ def loop_info(lines):
         for lab in re.findall(r'goto (loc_[0-9A-F]+);', l):
             if lab in labels and labels[lab] < j:
                 backs.setdefault(lab, []).append(j)
+    loads, other_defs = [], {}  # (line, register) of each self-load; register -> lines defining it any other way
+    if backs:
+        for q, l in enumerate(lines):
+            mc = CHASE_SRC.match(l)
+            if mc:
+                loads.append((q, mc.group(1)))
+            md = REG_DEF.match(l)
+            if md and not (mc and mc.group(1) == md.group(1)):
+                other_defs.setdefault(md.group(1), []).append(q)
+    load_at = [q for q, _ in loads]
     for lab, js in backs.items():
         i, end = labels[lab], max(js)
         inside.update(range(i, end + 1))
         # Idea 52: a pointer the loop carries (`p = p->next`): its only definitions in the loop are its own loads.
-        for k in range(i, end + 1):
-            mc = CHASE_SRC.match(lines[k])
-            if not mc:
-                continue
-            reg = mc.group(1)
-            defs = [q for q in range(i, end + 1) if re.match(r'^\t' + re.escape(reg) + r'\.[us](?:8|16|32|64) = ', lines[q])]
-            if all(CHASE_SRC.match(lines[q]) and CHASE_SRC.match(lines[q]).group(1) == reg for q in defs):
+        for k, reg in loads[bisect.bisect_left(load_at, i):bisect.bisect_right(load_at, end)]:
+            at = other_defs.get(reg, ())
+            n = bisect.bisect_left(at, i)
+            if n == len(at) or at[n] > end:
                 chase.add(k)
         if not COUNTED_NO_BARRIER:
             continue
@@ -725,6 +753,7 @@ def atomic_stop(l):
 ALL = None  # "reach unknown": every register
 
 
+@functools.lru_cache(maxsize=None)
 def order(reg):
     return (re.sub(r'\d', '', reg), int(re.sub(r'\D', '', reg) or 0))
 
@@ -805,42 +834,44 @@ def unleaf_numbered(pairs):
     return out
 
 
+# (one mention of a general or float register: its field and the assignment after it, if any)
+RF_MENTION = re.compile(r'\bctx\.([rf]\d+)\b(\.\w+)?(\s*(?:[-+*/|&^%]|<<|>>)?=(?!=))?')
+RF_ADDRESS = re.compile(r'&\s*ctx\.([rf]\d+)\b')
+V_MENTION = re.compile(r'\bctx\.(v\d+)\b')
+V_LOAD = re.compile(r'simde_mm_load_(?:si128\(\(simde__m128i\*\)|ps\()$')
+V_ELEMENT = re.compile(r'\.\w+\[[^\]]*\](\s*(?:[-+*/|&^%]|<<|>>)?=(?!=))?')
+
+
 def written_registers(regs, text):
     """The registers a function can have changed (tools/leaf_locals.py's rule for r and f; vectors by their forms)."""
-    written = []
-    for r in regs:
-        if r[0] in 'rf' and r[1:].isdigit():
-            mentions = re.findall(r'\bctx\.' + r + r'\b(\.\w+)?(\s*(?:[-+*/|&^%]|<<|>>)?=(?!=))?', text)
-            if all(field and not assign for field, assign in mentions) and not re.search(r'&\s*ctx\.' + r + r'\b', text):
-                continue
-        elif r[0] == 'v' and r[1:].isdigit():
-            only_read = True
-            for m in re.finditer(r'\bctx\.' + r + r'\b', text):
-                before = text[max(0, m.start() - 48):m.start()]
-                after = text[m.end():m.end() + 80]
-                if re.search(r'simde_mm_load_(?:si128\(\(simde__m128i\*\)|ps\()$', before):
-                    continue  # a vector load of the register
-                a = re.match(r'\.\w+\[[^\]]*\](\s*(?:[-+*/|&^%]|<<|>>)?=(?!=))?', after)
-                if a and not a.group(1):
-                    continue  # one element read
-                only_read = False
-                break
-            if only_read:
-                continue
-        written.append(r)
-    return written
+    changed = {r for r, field, assign in RF_MENTION.findall(text) if assign or not field}
+    changed.update(RF_ADDRESS.findall(text))
+    for m in V_MENTION.finditer(text):
+        r = m.group(1)
+        if r in changed or V_LOAD.search(text[max(0, m.start() - 48):m.start()]):  # a vector load of the register
+            continue
+        a = V_ELEMENT.match(text[m.end():m.end() + 80])
+        if a and not a.group(1):
+            continue  # one element read
+        changed.add(r)
+    return [r for r in regs if not (r[0] in 'rfv' and r[1:].isdigit()) or r in changed]
+
+
+_known = {}
 
 
 def summarise(name, lines):
     """What the index keeps of a function (its code lines without comments, in ctx form)."""
     text = '\n'.join(lines)
-    regs = sorted({m.group(1) for m in REG.finditer(text)}, key=order)
+    regs = sorted(set(REG.findall(text)), key=order)
     callees = []
     unknown = 0
     traps = 0
     promoted = 0  # blur-nx (2026-11-13, M-25): of `unknown`, the fallbacks of promoted sites
     plain_callees = set()  # game-code idea 101: callees called outside a promoted site's line too
     for l in lines:
+        if '(ctx, base' not in l and 'REX_CALL_INDIRECT' not in l:  # (every form of CALL has one of them)
+            continue
         promoted_line = bool(PROMOTED_SITE.match(l))
         for m in CALL.finditer(l):
             if m.group(1) is None:
@@ -864,9 +895,14 @@ def summarise(name, lines):
         if all(MMIO_LINE.match(l) for l in lines if 'REX_MM_' in l):
             special = [x for x in special if not x.startswith('REX_MM_')]
     for l in lines:
+        if '(' not in l:
+            continue
         for m in NAME.finditer(l):
             n = m.group(1)
-            if KNOWN.match(n) or l[m.end():].startswith('ctx, base)'):
+            known = _known.get(n)
+            if known is None:
+                known = _known[n] = bool(KNOWN.match(n))
+            if known or l.startswith('ctx, base)', m.end()):
                 continue
             if ATOMICS and n in ATOMIC_HOST:  # sasrt-nx (2026-11-10): see ATOMICS
                 continue
@@ -879,12 +915,51 @@ def summarise(name, lines):
             'promoted_only': sorted(set(callees) - plain_callees)}  # game-code idea 101
 
 
+class Lines:
+    """A file's lines, as str.split('\\n') gives them, for slices [a:b]: the text and where each line starts."""
+
+    def __init__(self, text):
+        self.text = text
+        self.at = array.array('q', itertools.accumulate(map((1).__add__, map(len, text.split('\n'))), initial=0))
+
+    def __len__(self):
+        return len(self.at) - 1
+
+    def __getitem__(self, s):
+        a, b, _ = s.indices(len(self))
+        return self.text[self.at[a]:self.at[b] - 1].split('\n') if b > a else []
+
+
+def index_file(p):
+    """[(name, summary)] of one generated file's functions."""
+    lines = open(p, encoding='utf-8', errors='replace').read().split('\n')
+    out = []
+    i = 0
+    while i < len(lines):
+        m = DEF.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j] != '}':
+            j += 1
+        code = unleaf([plain_calls(l) for l in lines[i + 1:j]
+                       if not l.lstrip().startswith('//') and not l.endswith(card_runs_mod.MARK)])
+        s = summarise(m.group(1), code)
+        s['file'] = os.path.basename(p)
+        s['at'] = [i + 1, j]
+        out.append((m.group(1), s))
+        i = j + 1
+    return out
+
+
 class Index:
     """Every generated function: where its body is and its summary (cached by the files' modification times)."""
 
-    def __init__(self, gen):
+    def __init__(self, gen, meanwhile=None):
         self.gen = gen
         self.files = {}
+        self.bodies, self.body_lines = {}, 0
         paths = sorted(glob.glob(os.path.join(gen, '*_recomp.*.cpp')))
         if not paths:
             sys.exit('localize_native: no *_recomp.N.cpp in ' + gen)
@@ -901,38 +976,61 @@ class Index:
         except (OSError, ValueError):
             pass
         self.funcs = {}
-        for p in paths:
-            lines = open(p, encoding='utf-8', errors='replace').read().split('\n')
-            i = 0
-            while i < len(lines):
-                m = DEF.match(lines[i])
-                if not m:
-                    i += 1
-                    continue
-                j = i + 1
-                while j < len(lines) and lines[j] != '}':
-                    j += 1
-                code = unleaf([plain_calls(l) for l in lines[i + 1:j]
-                               if not l.lstrip().startswith('//') and not l.endswith(card_runs_mod.MARK)])
-                s = summarise(m.group(1), code)
-                s['file'] = os.path.basename(p)
-                s['at'] = [i + 1, j]
-                self.funcs[m.group(1)] = s
-                i = j + 1
+        jobs = job_count()
+        if jobs > 1 and 'fork' in multiprocessing.get_all_start_methods():
+            sys.stdout.flush()
+            try:
+                with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context('fork')) as pool:
+                    parts = pool.map(index_file, paths)  # (submitted now; in the paths' order, as the serial loop)
+                    if meanwhile:
+                        for p in paths:
+                            self.load(os.path.basename(p))
+                        meanwhile()
+                    parts = list(parts)
+            except concurrent.futures.process.BrokenProcessPool:
+                sys.exit(f'localize_native: a worker of {jobs} died indexing (out of memory?): '
+                         'PES_LOCALIZE_JOBS=1 does one file at a time')
+        else:
+            parts = map(index_file, paths)
+        for part in parts:
+            for name, summary in part:
+                self.funcs[name] = summary
         os.makedirs(os.path.dirname(INDEX), exist_ok=True)
-        json.dump({'gen': os.path.abspath(gen), 'stamp': stamp, 'tool': me, 'funcs': self.funcs},
-                  open(INDEX, 'w', encoding='utf-8'))
+        with open(INDEX, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'gen': os.path.abspath(gen), 'stamp': stamp, 'tool': me, 'funcs': self.funcs}))
+
+    def load(self, fn):
+        if fn not in self.files:
+            with open(os.path.join(self.gen, fn), encoding='utf-8', errors='replace') as h:
+                self.files[fn] = Lines(h.read())
+        return self.files[fn]
+
+    def load_all(self):
+        for fn in sorted({f['file'] for f in self.funcs.values()}):
+            self.load(fn)
+
+    BODY_LINES = 400000  # (about 100 MB a process)
 
     def body(self, name):
+        kept = self.bodies.get(name)
+        if kept is None:
+            kept = self.read_body(name)
+            self.bodies[name] = kept
+            self.body_lines += len(kept)
+            while self.body_lines > self.BODY_LINES and len(self.bodies) > 1:
+                self.body_lines -= len(self.bodies.pop(next(iter(self.bodies))))
+        else:
+            self.bodies[name] = self.bodies.pop(name)  # (the most recently used last)
+        return list(kept)
+
+    def read_body(self, name):
         f = self.funcs[name]
-        if f['file'] not in self.files:
-            self.files[f['file']] = open(os.path.join(self.gen, f['file']), encoding='utf-8',
-                                         errors='replace').read().split('\n')
+        self.load(f['file'])
         a, b = f['at']
-        lines = self.files[f['file']]
+        lines = self.files[f['file']][a:b]
         # (1-based line number in the generated file, text), comments left out.
-        return unleaf_numbered([(k + 1, plain_calls(lines[k])) for k in range(a, b)
-                                if not lines[k].lstrip().startswith('//') and not lines[k].endswith(card_runs_mod.MARK)])
+        return unleaf_numbered([(k + 1, plain_calls(l)) for k, l in enumerate(lines, a)
+                                if not l.lstrip().startswith('//') and not l.endswith(card_runs_mod.MARK)])
 
 
 def strip_comments(text, toml=False):
@@ -1891,6 +1989,17 @@ def closure_of(index, hooks, root, max_lines, max_member):
     return members, left_out
 
 
+_image = None
+
+
+def image_bytes():
+    global _image
+    if _image is None and os.path.isfile(IMAGE):
+        with open(IMAGE, 'rb') as f:
+            _image = f.read()
+    return _image
+
+
 def shown(path):
     try:
         return os.path.relpath(path, ROOT)
@@ -2365,6 +2474,21 @@ def merge_vector_loads(text):
     return text, count[0], count[1]
 
 
+_own_syncs = {}
+
+
+def own_syncs(index, b):
+    """call_syncs' scan of one function's own lines. A pure function of the line text, so kept for the whole run (the
+    walk over the callees, whose answer depends on where it entered a cycle, stays per root)."""
+    r = _own_syncs.get(b)
+    if r is None:
+        r = _own_syncs[b] = any(
+            ATOMIC_LOAD.match(l) or ATOMIC_CAS.match(l) or ATOMIC_FENCE.match(l) or 'storeFromGuest' in l or
+            syncing_import(l) or 'REX_CALL_INDIRECT' in l or 'ppc_trap(' in l or 'REX_MM_' in l  # (135, 140)
+            for _, l in index.body(b))
+    return r
+
+
 def localize(index, hooks, reach, root, what, opts, out_dir, quiet=False, hand=None):
     funcs = index.funcs
     hand = hand or {}
@@ -2420,10 +2544,8 @@ def localize(index, hooks, reach, root, what, opts, out_dir, quiet=False, hand=N
             return True
         if any(s.startswith('host function') or 'setjmp' in s or 'longjmp' in s for s in f['special']):
             return True
-        for _, l in index.body(b):
-            if ATOMIC_LOAD.match(l) or ATOMIC_CAS.match(l) or ATOMIC_FENCE.match(l) or 'storeFromGuest' in l or \
-                    syncing_import(l) or 'REX_CALL_INDIRECT' in l or 'ppc_trap(' in l or 'REX_MM_' in l:  # (135, 140)
-                return True
+        if own_syncs(index, b):
+            return True
         result = any(call_syncs(c) for c in f['callees'])
         sync_memo[b] = result
         return result
@@ -3135,7 +3257,7 @@ def localize(index, hooks, reach, root, what, opts, out_dir, quiet=False, hand=N
                 block_of_line.append(('', None))
 
     addr = addresses(index.gen)
-    image = open(IMAGE, 'rb').read() if os.path.isfile(IMAGE) else None
+    image = image_bytes()
     if image is None:
         sys.exit('localize_native: out/renut_image.bin is missing (the code generator writes it: tools\\pc_env.bat)')
     ranges = []
@@ -3288,10 +3410,11 @@ inline void NativeCounted(PPCContext& ctx, uint8_t* base) {{
         same = False
     if not same:
         open(path, 'w', encoding='utf-8', newline='\n').write(header)
-    json.dump({'root': root, 'id': rid, 'members': members, 'blocks': blocks, 'entry': entry_block,
+    blocks_json = json.dumps({'root': root, 'id': rid, 'members': members, 'blocks': blocks, 'entry': entry_block,
                'header': header_lines, 'original': original_lines,
-               'insns': {str(b): sorted([f, k] for f, k in v) for b, v in block_insns.items()}},  # (idea 113)
-              open(os.path.join(out_dir, f'n_{rid}.blocks.json'), 'w', encoding='utf-8'))
+               'insns': {str(b): sorted([f, k] for f, k in v) for b, v in block_insns.items()}})
+    with open(os.path.join(out_dir, f'n_{rid}.blocks.json'), 'w', encoding='utf-8') as f:
+        f.write(blocks_json)
     if not quiet:
         print(f'{root}: {len(funcs[root]["regs"])} registers, closure {len(members)} functions '
               f'({sum(funcs[m]["lines"] for m in members)} lines), calls {stats["calls_closed"]} to copies + '
@@ -3405,8 +3528,147 @@ def survey(index, hooks, reach, names):
             print(f'    real call {k}: {v}')
 
 
+# The copies spread over processes. PES_LOCALIZE_JOBS: how many (0 or unset: the cores this process may use, at most 8;
+# 1: one after the other, as before). A worker that dies or raises stops the run.
+STAT_LISTS = ('LIVE_OUT_DROPPED', 'CALL_SKIPPED', 'ABI_SKIPPED', 'MEMBER_REFS_STATS', 'CONST_ARG_FORCED', 'LOOP_STATS',
+              'TAIL_REFS_STATS', 'MEMBER_TEMPS_STATS', 'MMIO_STATS', 'ACTIVITY_FILL_STATS', 'COLD_STATS',
+              'SHARED_RETURN_STATS', 'CALL_JOIN_STATS', 'REFS_WITH_CTX_STATS', 'MEMBER_RUN_FLUSH_STATS',
+              'MEMBER_ENTRY_STATS', 'MEMBER_SITE_STATS', 'HOT_INLINE_STATS', 'INLINED_CAP_STATS', 'CALL_BACK_STATS',
+              'HOT_CLOSURE_STATS', 'HOT_MEMBER_STATS', 'PURE_HOOKS_ALL_STATS', 'MEMBER_LOCALS_STATS',
+              'SHARED_RUN_STATS', 'MERGED', 'MERGED_LOADS', 'R1_KEEP_STATS', 'R1_RET_STATS', 'OPEN_SYNC_STATS',
+              'ROOT_IN_SYMBOL')
+STAT_DICTS = ('CLOSURE_WHY', 'MEMBER_REFS_WHY')
+_tasks = None  # (index, hooks, reach, out_dir, hand, [(listed, root, opts, what)]): set before the fork
+
+
+def job_count():
+    text = os.environ.get('PES_LOCALIZE_JOBS', '').strip() or '0'
+    if not text.isdigit():
+        sys.exit(f'localize_native: PES_LOCALIZE_JOBS={text!r} is not a number')
+    n = int(text)
+    if n:
+        return n
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
+    try:  # docker --cpus: a quota, not an affinity
+        quota, period = open('/sys/fs/cgroup/cpu.max').read().split()
+        if quota != 'max':
+            cores = min(cores, max(1, int(quota) // int(period)))
+    except (OSError, ValueError):
+        pass
+    return min(cores, 16)
+
+
+def run_task(i):
+    """One copy in a worker: (i, refusal or None, what it printed, its counts)."""
+    index, hooks, reach, out_dir, hand, tasks = _tasks
+    listed, root, opts, what = tasks[i]
+    g = globals()
+    for k in STAT_LISTS:
+        g[k][:] = [0] * len(g[k])
+    for k in STAT_DICTS:
+        g[k].clear()
+    CLOSURE_LEFT.clear()
+    out, refused = io.StringIO(), None
+    with contextlib.redirect_stdout(out):
+        try:
+            localize(index, hooks, reach, root, what, opts, out_dir, quiet=not listed, hand=hand)
+        except SystemExit as e:  # (a pool worker must not exit: the parent says it)
+            refused = str(e)
+    return (i, refused, out.getvalue(), [list(g[k]) for k in STAT_LISTS], [dict(g[k]) for k in STAT_DICTS],
+            list(CLOSURE_LEFT))
+
+
+def early_hooks(natives):
+    return Hooks(natives)
+
+
+def early_reaches():
+    """(the pure hooks' reach, the imports' reach, the count of making them), for the parent."""
+    pure = pure_hook_reach()
+    import_reach('__imp__localize_native_none')
+    return pure, _IMPORTS_ALL_REACH, PURE_HOOKS_ALL_STATS[0]
+
+
+def localize_all(index, hooks, reach, entries, bulk, out_dir, hand):
+    """(made, skipped) of the two lists, as the serial loops give them."""
+    global _tasks
+    tasks = [(True, r, o, w) for r, o, w in entries] + [(False, r, o, w) for r, o, w in bulk]
+    jobs = job_count()
+    made, skipped = [], []
+    # (a function on two lines writes the same files twice: the last line wins, so one after the other)
+    if jobs > 1 and len({t[1] for t in tasks}) != len(tasks):
+        print('localize_native: a function is listed twice: one copy at a time')
+        jobs = 1
+    if jobs > 1 and 'fork' not in multiprocessing.get_all_start_methods():
+        print('localize_native: no fork here: one copy at a time')
+        jobs = 1
+    if jobs <= 1:
+        for listed, root, opts, what in tasks:
+            try:
+                localize(index, hooks, reach, root, what, opts, out_dir, quiet=not listed, hand=hand)
+                if not listed:
+                    made.append((root, opts, what))
+            except SystemExit as e:  # a form the tool refuses: that function stays generated code
+                if listed:
+                    raise
+                skipped.append(f'{root} ({str(e).replace("localize_native: ", "")[:90]})')
+        return made, skipped
+    # Loaded here once, so the workers share them instead of each loading its own.
+    index.load_all()
+    image_bytes()
+    reg_liveness()
+    live_out_keep('sub_00000000')
+    r1_preserving()
+    pure_hook_reach()
+    pgo_callee_activity()
+    hot_entries()
+    hot_insns()
+    addresses(index.gen)
+    import_reach('__imp__localize_native_none')
+    os.makedirs(out_dir, exist_ok=True)
+    _tasks = (index, hooks, reach, out_dir, hand, tasks)
+    lap('loaded once')
+    sys.stdout.flush()
+    gc.freeze()
+    g = globals()
+    results = [None] * len(tasks)
+    try:
+        with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context('fork')) as pool:
+            # (the largest first: the last copy to start is a small one)
+            order_ = sorted(range(len(tasks)),
+                            key=lambda i: -index.funcs.get(tasks[i][1], {}).get('lines', 0))
+            for f in concurrent.futures.as_completed([pool.submit(run_task, i) for i in order_]):
+                r = f.result()
+                results[r[0]] = r
+    except concurrent.futures.process.BrokenProcessPool:
+        sys.exit(f'localize_native: a worker of {jobs} died (out of memory?): nothing below was written; '
+                 'PES_LOCALIZE_JOBS=1 runs one copy at a time')
+    for (listed, root, opts, what), (_, refused, out, lists, dicts, left) in zip(tasks, results):
+        sys.stdout.write(out)
+        for k, v in zip(STAT_LISTS, lists):
+            g[k][:] = [a + b for a, b in zip(g[k], v)]
+        for k, v in zip(STAT_DICTS, dicts):
+            for key, n in v.items():
+                g[k][key] = g[k].get(key, 0) + n
+        CLOSURE_LEFT.extend(left)
+        if refused is not None:
+            if listed:
+                sys.exit(refused)
+            skipped.append(f'{root} ({refused.replace("localize_native: ", "")[:90]})')
+        elif not listed:
+            made.append((root, opts, what))
+    return made, skipped
+
+
+def lap(what, _last=[time.monotonic()]):
+    if os.environ.get('PES_LOCALIZE_TIMES'):
+        now = time.monotonic()
+        print(f'localize_native: time: {what} {now - _last[0]:.1f} s', file=sys.stderr, flush=True)
+        _last[0] = now
+
+
 def main():
-    global GEN
+    global GEN, _PURE_HOOK_REACH, _IMPORTS_ALL_REACH
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('names', nargs='*')
     ap.add_argument('--gen', default=GEN)
@@ -3421,7 +3683,29 @@ def main():
         if '--out' not in sys.argv:
             a.out = os.path.join(a.gen, 'hot')
     entries = list_entries(a.list or LIST)
-    index = Index(a.gen)
+    lap('start')
+    gc.set_threshold(100000, 20, 20)
+    early = None
+    if a.list and not a.survey and job_count() > 1 and 'fork' in multiprocessing.get_all_start_methods():
+        natives = [e[0] for e in entries if not e[1].get('replaced')]
+        listed_ = {e[0] for e in entries}
+        hand_ = hand_entries()
+        natives += [e[0] for e in (list_entries(a.bulk) if a.bulk else []) if e[0] not in listed_ and e[0] not in hand_]
+        sys.stdout.flush()
+        early_pool = concurrent.futures.ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('fork'))
+        early = (early_pool.submit(early_hooks, natives), early_pool.submit(early_reaches))
+
+    def meanwhile():
+        reg_liveness()
+        live_out_keep('sub_00000000')
+        r1_preserving()
+        image_bytes()
+        hot_entries()
+        hot_insns()
+        addresses(a.gen)
+
+    index = Index(a.gen, meanwhile if early else None)
+    lap('index')
     hand = hand_entries()
     listed = {e[0] for e in entries}
     bulk_all = list_entries(a.bulk) if a.bulk else []
@@ -3441,7 +3725,16 @@ def main():
     # Port 686 (prototype-nx, 2026-11-29): a `replaced` line is no native: the function's hook is the app's hand-written
     # one (REX_HOOK_RAW in app/src). Counting it as a native hid that hook from the copies of its callers, which then
     # called the generated original straight past the hook.
-    hooks = Hooks([e[0] for e in entries if not e[1].get('replaced')] + [e[0] for e in bulk])
+    if early is None:
+        hooks = Hooks([e[0] for e in entries if not e[1].get('replaced')] + [e[0] for e in bulk])
+    else:
+        try:
+            hooks = early[0].result()
+            _PURE_HOOK_REACH, _IMPORTS_ALL_REACH, PURE_HOOKS_ALL_STATS[0] = early[1].result()
+        except concurrent.futures.process.BrokenProcessPool:
+            sys.exit('localize_native: the process reading the app sources died (out of memory?): '
+                     'PES_LOCALIZE_JOBS=1 does without it')
+        early_pool.shutdown()
     # ilomilo-nx's trap (2026-11-25; renut-ultimate port 291): a bulk entry an app or SDK source names (a hook, most
     # likely) got a shard copy beside the hook, and the PC link failed with "duplicate symbol" (ilomilo's hand-made
     # list had Renut's hooked sub_8220F0A8). switch_hot_bulk.py leaves such addresses out when it writes the list; a
@@ -3467,16 +3760,11 @@ def main():
         survey(index, hooks, reach, a.names)
         return
     if a.list:
-        for root, opts, what in entries:
-            localize(index, hooks, reach, root, what, opts, a.out, hand=hand)
-        made, skipped = [], []
-        for root, opts, what in bulk:
-            try:
-                localize(index, hooks, reach, root, what, opts, a.out, quiet=True, hand=hand)
-                made.append((root, opts, what))
-            except SystemExit as e:  # a form the tool refuses: that function stays generated code
-                skipped.append(f'{root} ({str(e).replace("localize_native: ", "")[:90]})')
+        lap('lists and hooks')
+        made, skipped = localize_all(index, hooks, reach, entries, bulk, a.out, hand)
+        lap('copies')
         write_list(entries, a.out, made)
+        lap('write_list')
         print(f'localize_native: {LIVE_OUT_DROPPED[0]} return write-backs left out by LiveOut (idea 37)')
         print(f'localize_native: {CALL_SKIPPED[1]} register stores left out of {CALL_SKIPPED[0]} real calls (their '
               f'hand-overs) (stage 1, tools/reg_liveness.py; data {"used" if reg_liveness()["sites"] else "NOT available"}); '

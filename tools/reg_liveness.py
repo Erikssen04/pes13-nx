@@ -28,6 +28,8 @@ masks.
 """
 import argparse
 import collections
+import functools
+import gc
 import inspect
 import json
 import os
@@ -414,6 +416,7 @@ if os.environ.get('RENUT_LIVENESS_VPURE_MORE', '1') != '0':
     VLOAD_FULL |= VLOAD_LR
 
 
+@functools.lru_cache(maxsize=None)  # Build time (pes-retoques): pure, and the same texts repeat millions of times
 def defuse(mn, operands):
     """(written, read) masks of one guest instruction, all banks; unknown forms read everything."""
     w, u = defuse_rfv(mn, operands)
@@ -688,6 +691,7 @@ def main():
     ap.add_argument('--image', default=os.path.join(ROOT, 'out', 'renut_image.bin'))
     ap.add_argument('--check', action='store_true')
     a = ap.parse_args()
+    gc.disable()  # (millions of nodes, no cycles: the collector only walked them again and again)
 
     # renut-ultimate (port 121): the base's leaf_dead_stores.py procedure. The guest functions the generator names are
     # analysed too and a call of one is a call edge (tools/dead_ctx_defs.py); gotos to the border stubs are followed to
@@ -835,18 +839,30 @@ def main():
     # 1. UE to a fixed point.
     hook_use = [HOOK_USE]  # (game-code idea 91: settled below)
 
+    # Build time (pes-retoques): between the rounds of settle_indirect_assumption only the reads of the indirect and
+    # hooked calls' nodes change, never a write or an edge: each function's forward pass is run once and what does not
+    # change is kept.
+    forward = {}
+
     def upward_exposed():
         summary = {}
         for addr, nodes in parsed.items():
-            undefined = lds_forward(nodes)
-            local = 0
-            calls = []
-            for node, state in zip(nodes, undefined):
+            kept = forward.get(addr)
+            if kept is None:
+                fixed, changing, calls = 0, [], []
+                for node, state in zip(nodes, lds_forward(nodes)):
+                    if node.indirect or node.hook:
+                        changing.append((node, state))
+                    else:
+                        fixed |= node.use & state
+                    if node.call:
+                        calls.append((node.call, state))
+                    for t in node.extra:
+                        calls.append((t, state))
+                kept = forward[addr] = (fixed, changing, calls)
+            local, changing, calls = kept
+            for node, state in changing:
                 local |= node.use & state
-                if node.call:
-                    calls.append((node.call, state))
-                for t in node.extra:
-                    calls.append((t, state))
             summary[addr] = (local, calls)
         ue = {addr: s[0] for addr, s in summary.items()}
         callers_of = collections.defaultdict(set)
