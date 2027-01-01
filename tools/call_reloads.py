@@ -30,6 +30,7 @@ Runs in tools/post_codegen.py right before reg_liveness.py and the copies, so th
 --restore puts the original text back. renut-ultimate: post_codegen.py runs it only with SSASR_CALL_RELOADS=1 in the environment.
   python tools/call_reloads.py --gen app/generated [--restore] [--check]
 """
+import par_map
 import argparse
 import glob
 import os
@@ -399,6 +400,46 @@ def restore_text(text):
     return '\n'.join(out)
 
 
+_job = None  # (the arguments, the hooked names and the summaries, inherited by par_map's processes)
+
+
+def summaries_of(path):
+    """{name: (own writes, calls)} of one file's functions."""
+    lines, funcs = functions(path)
+    return {name: summarise(name, lines[i + 1:j], _job[1]) for name, i, j in funcs}
+
+
+def forward_file(p):
+    """One file's reloads forwarded and written: (how many, did it change, --why's reasons)."""
+    import collections
+    a, hooked, summaries = _job
+    why = collections.Counter() if a.why else None
+    total = 0
+    counter = [0]
+    lines, funcs = functions(p)
+    new = list(lines)
+    changed_here = False
+    for name, i, j in reversed(funcs):
+        counter[0] = 0
+        body = lines[i + 1:j]
+        out, n, caps = forward(body, summaries, hooked, counter, why)
+        if n:
+            total += n
+            changed_here = True
+            decl = []
+            for t in ('U8', 'U16', 'U32', 'U64'):
+                names = [c for c, tt in caps if tt == t]
+                if names:
+                    decl.append('\t%s %s;%s' % (CTYPE[t], ', '.join(names), DECL_MARK))
+            # the declarations right after the prologue line
+            k = next((x for x, l in enumerate(out) if 'REX_FUNC_PROLOGUE' in l), -1)
+            out = out[:k + 1] + decl + out[k + 1:]
+            new[i + 1:j] = out
+    if changed_here and not a.check:
+        open(p, 'w', encoding='utf-8', newline='').write('\n'.join(new))
+    return total, int(changed_here), why
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--gen', required=True)
@@ -421,13 +462,11 @@ def main():
     import direct_calls
     hooked = {h for h in direct_calls.hooked(a.gen)}
     # 1. summaries
-    texts = {}
+    global _job
+    _job = (a, hooked, None)
     own = {}
-    for p in files:
-        lines, funcs = functions(p)
-        texts[p] = (lines, funcs)
-        for name, i, j in funcs:
-            own[name] = summarise(name, lines[i + 1:j], hooked)
+    for found in par_map.par_map(summaries_of, files):
+        own.update(found)
     summaries = {}
     for name, (w, calls) in own.items():
         summaries[name] = ALL if w == ALL else set(w)
@@ -458,33 +497,14 @@ def main():
     # 2. forwarding
     total = 0
     files_changed = 0
-    counter = [0]
     import collections
     why = collections.Counter() if a.why else None
-    for p in files:
-        lines, funcs = texts[p]
-        new = list(lines)
-        changed_here = False
-        for name, i, j in reversed(funcs):
-            counter[0] = 0
-            body = lines[i + 1:j]
-            out, n, caps = forward(body, summaries, hooked, counter, why)
-            if n:
-                total += n
-                changed_here = True
-                decl = []
-                for t in ('U8', 'U16', 'U32', 'U64'):
-                    names = [c for c, tt in caps if tt == t]
-                    if names:
-                        decl.append('\t%s %s;%s' % (CTYPE[t], ', '.join(names), DECL_MARK))
-                # the declarations right after the prologue line
-                k = next((x for x, l in enumerate(out) if 'REX_FUNC_PROLOGUE' in l), -1)
-                out = out[:k + 1] + decl + out[k + 1:]
-                new[i + 1:j] = out
-        if changed_here:
-            files_changed += 1
-            if not a.check:
-                open(p, 'w', encoding='utf-8', newline='').write('\n'.join(new))
+    _job = (a, hooked, summaries)
+    for n, changed_here, reasons in par_map.par_map(forward_file, files):
+        total += n
+        files_changed += changed_here
+        if why is not None:
+            why.update(reasons)
     if why is not None:
         print('call_reloads --why: re-reads of an address read or written earlier in the block, not forwarded:')
         for r, c in why.most_common():

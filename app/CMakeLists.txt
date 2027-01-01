@@ -376,7 +376,7 @@ set(RENUT_GAME_NAME "Pro Evolution Soccer 2013")
 # (one app/generated/hot/banjo_hot_bulk_<k>.inc per shard) and each shard k is compiled by src/cpu/banjo_hot_shard_<k>.cpp
 # (two lines: shard 0's, with its number). 12 here; Poker Smash's 7,110 copies took 60 (12 shards of 22 MB of C++ each,
 # one compile holding about 8 GB; 4.4 MB each at 60). A port that raises it adds the new shard files.
-set(BANJO_HOT_SHARD_COUNT 12)
+set(BANJO_HOT_SHARD_COUNT 64)
 math(EXPR _banjo_hot_last_shard "${BANJO_HOT_SHARD_COUNT} - 1")
 set(BANJO_HOT_SHARD_FILES)
 foreach(_shard RANGE 0 ${_banjo_hot_last_shard})

@@ -5,7 +5,7 @@
 # Nothing derived from the game is downloaded or shipped: everything is built locally inside Docker from your files.
 set -euo pipefail
 
-TOOLS_IMAGE="pes13-nx-tools:1"
+TOOLS_IMAGE="pes13-nx-tools:2"
 DEVKIT_IMAGE="pes13-nx-devkit:1"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -84,6 +84,10 @@ if [ "$DELETE_CACHE" = "1" ]; then
         printf "Type YES to delete it: "
         read -r ans
         [ "$ans" = "YES" ] || { echo "Cancelled. Nothing was deleted."; exit 1; }
+    fi
+    if command -v docker >/dev/null 2>&1; then
+        VOL_ID="$(printf '%s' "$(cd "$WORK_DIR" && pwd)" | cksum | awk '{print $1}')"
+        for d in src_stage build-nro host-tools shaders; do docker volume rm -f "pes13-nx-$VOL_ID-$d" >/dev/null 2>&1 || true; done
     fi
     rm -rf "$WORK_DIR" || { echo "ERROR: could not delete $WORK_DIR." >&2; exit 1; }
     echo "Build cache deleted."
@@ -198,7 +202,19 @@ if [ -n "$ICON" ]; then
 fi
 
 # Prepare Docker mounts
+# The heavy folders of the build cache live in Docker volumes: thousands of small files read and written through a Windows
+# or macOS folder mounted into Docker are some 60 times slower. The rest (icon, game files, the finished NRO) stays in the cache folder.
+CACHE_VOLS=()
+if [ "$OS" != "Linux" ]; then
+    VOL_ID="$(printf '%s' "$WORK_DIR" | cksum | awk '{print $1}')"
+    for d in src_stage build-nro host-tools shaders; do
+        [ "$CLEAN" = "1" ] && [ "$d" != "host-tools" ] && docker volume rm -f "pes13-nx-$VOL_ID-$d" >/dev/null 2>&1
+        CACHE_VOLS+=(-v "pes13-nx-$VOL_ID-$d:/work/$d")
+    done
+    CACHE_VOLS+=(-e PES13_STAGE_COPY=1)
+fi
 VOL_ARGS=(
+    ${CACHE_VOLS[@]+"${CACHE_VOLS[@]}"}
     -v "$(host_path "$REPO_ROOT"):/src:ro"
     -v "$(host_path "$WORK_DIR"):/work"
 )
@@ -224,6 +240,7 @@ ENV_ARGS=(
     -e "PES13_SKIP_CODEGEN=$SKIP_CODEGEN"
 )
 [ -n "$JOBS" ] && ENV_ARGS+=(-e "PES13_JOBS=$JOBS")
+[ -n "${PES13_PGO:-}" ] && ENV_ARGS+=(-e "PES13_PGO=$PES13_PGO")  # off, use or generate (builder/inner/nro.sh)
 
 # Step 1-3, 5: Host tools, ISO/language extraction, codegen, shaders, optional ZXC compression
 docker run --rm --platform linux/amd64 \
@@ -239,6 +256,7 @@ docker run --rm --platform linux/amd64 \
     "${ENV_ARGS[@]}" \
     -v "$(host_path "$REPO_ROOT"):/src:ro" \
     -v "$(host_path "$WORK_DIR"):/work" \
+    ${CACHE_VOLS[@]+"${CACHE_VOLS[@]}"} \
     -w /work "$DEVKIT_IMAGE" \
     sh -c "tr -d '\r' < /src/builder/inner/nro.sh > /tmp/step && exec bash /tmp/step"
 
@@ -246,7 +264,7 @@ docker run --rm --platform linux/amd64 \
 # 6. Assemble SD card folder (<out>/switch/pes13-nx/)
 # ---------------------------------------------------------------------------------------------------------------
 echo "[6/6] Assembling SD card folder ($SD_DIR)..."
-cp -f "$WORK_DIR/build-nro/renut.nro" "$SD_DIR/pes13-nx.nro"
+cp -f "$WORK_DIR/pes13-nx.nro" "$SD_DIR/pes13-nx.nro"
 mkdir -p "$SD_DIR/logs"
 
 if [ -f "$REPO_ROOT/app/katamari_switch.toml" ] && [ ! -f "$SD_DIR/pes2013.toml" ]; then

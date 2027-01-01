@@ -93,6 +93,12 @@ REXCVAR_DEFINE_STRING(input_menu_combo, "A+B+X+Y+L+R", "Input",
 // the L+R+A+B+X+Y menu accessible by default"): OFF by default, and L+R+ZL's A/B lap below too. A player's build opens
 // the game menu (input_menu_combo, A+B+X+Y+L+R) and, on L+R+ZR, the system's controller applet (pairing a second
 // player: the game menu has no other way there). true in a toml: the developer windows on L+R and the D-pad, as before.
+// L+R+ZR is part of normal play in PES 2013 (sprint, player change and the right trigger together): letting go of ZR
+// opened the system's controller applet in the middle of a match.
+REXCVAR_DEFINE_BOOL(input_lr_zr_controller_applet, false, "Input",
+                    "L+R+ZR opens the system's controller applet (connect a second controller, change the player "
+                    "order). false (the default): the buttons reach the game and nothing opens; change controllers "
+                    "from the HOME menu. true: the shortcut, as before");
 REXCVAR_DEFINE_BOOL(input_lr_dpad_menus, false, "Input",
                     "L+R with a D-pad direction opens the SDK's developer windows (debug overlay, settings, log, "
                     "achievements; development). false (the default): they do not open; the game menu's combo opens "
@@ -1533,6 +1539,8 @@ void SwitchInputDriver::DispatchMenuShortcuts(Slot& slot, uint64_t held) {
     } else if (seen == HidNpadButton_ZL) {
       RexSwitchPerfToggleAb();
       REXLOG_INFO("menu shortcut: GPU A/B tests");
+    } else if (seen == HidNpadButton_ZR && !REXCVAR_GET(input_lr_zr_controller_applet)) {
+      // off by default: a game combination, not a shortcut
     } else if (seen == HidNpadButton_ZR) {
       REXLOG_INFO("menu shortcut: controllers");
       if (pairing_plan_) {  // port 694: planned by the console mode; Poll holds mutex_ here

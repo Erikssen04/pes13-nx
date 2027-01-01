@@ -64,6 +64,7 @@ native replacement need not leave the mode the original left). Run after direct_
 """
 import argparse
 import array
+import gc
 import os
 import re
 import struct
@@ -329,6 +330,7 @@ def main():
     ap.add_argument('--stats', action='store_true', help='print the functions with the most proven checks')
     ap.add_argument('--no-calls', action='store_true', help='no callee summaries: every call makes the mode unknown')
     a = ap.parse_args()
+    gc.disable()  # Build time (pes-retoques): millions of small objects, no cycles to collect
     files = sorted(f for f in os.listdir(a.gen) if re.match(r'\w+_recomp\.\d+\.cpp$', f))
     pchs = [f for f in os.listdir(a.gen) if f.endswith('_pch.h')]
     if not files or len(pchs) != 1:

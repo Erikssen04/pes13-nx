@@ -1,0 +1,2 @@
+# retoques writes parts of these files into the generated code: LF on every system
+builder/docker/retoques/** text eol=lf

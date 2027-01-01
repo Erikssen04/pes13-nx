@@ -24,6 +24,7 @@ written. Run last of the late steps; --restore (run first) takes every line and 
 
     python tools/gen_card_runs.py --gen app/generated [--restore] [--check]
 """
+import par_map
 import argparse
 import glob
 import os
@@ -221,39 +222,55 @@ def rewrite(lines, quiet=frozenset()):
     return out, runs, left
 
 
+def functions_of(path):
+    """{name: (can its own lines synchronise, [(callee, called without __imp__ and not inline)])} of one file."""
+    found = {}
+    lines = open(path, encoding='utf-8').read().split('\n')
+    i = 0
+    while i < len(lines):
+        m = FUNC.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j] != '}':
+            j += 1
+        if m.group(1):  # (a leaf copy, inl_sub_X, is its original's text: the original stands for it)
+            own, calls = False, {}
+            for l in lines[i + 1:j]:
+                if l.lstrip().startswith('//'):
+                    continue
+                if not own and (SYNC_BODY.search(l) or syncing_imports(l)):  # (idea 141)
+                    own = True
+                if '(ctx, base)' in l:
+                    for c in CALLEE.finditer(l):
+                        callee = c.group(2) or c.group(3) or c.group(4)
+                        calls[callee, bool(c.group(2) and not c.group(1))] = True
+            found[m.group(1)] = (own, list(calls))
+        i = j + 1
+    return found
+
+
 def quiet_functions(files, copies):
     """Game-code idea 73: the generated functions whose tree cannot tell another thread about stores: no fence,
     atomic, indirect or promoted call, trap, import, memory-mapped access, setjmp or longjmp in their body, and every
     direct callee such a function too. A call without __imp__ goes through a hook: only a machine copy's (its body is
     the generated one's) is followed, any other hook may do anything. A function outside the tree counts as one that
     can synchronise."""
+    # Build time (pes-retoques): each file's functions are read in their own process; what depends on the whole tree
+    # (which callees exist) is decided here, on the files' answers in order.
     bodies = {}
-    for path in files:
-        lines = open(path, encoding='utf-8').read().split('\n')
-        i = 0
-        while i < len(lines):
-            m = FUNC.match(lines[i])
-            if not m:
-                i += 1
-                continue
-            j = i + 1
-            while j < len(lines) and lines[j] != '}':
-                j += 1
-            if m.group(1):  # (a leaf copy, inl_sub_X, is its original's text: the original stands for it)
-                bodies[m.group(1)] = [l for l in lines[i + 1:j] if not l.lstrip().startswith('//')]
-            i = j + 1
+    for found in par_map.par_map(functions_of, files):
+        bodies.update(found)
     syncs, callers = set(), {}
-    for name, body in bodies.items():
-        for l in body:
-            if SYNC_BODY.search(l) or syncing_imports(l):  # (idea 141)
+    for name, (own, calls) in bodies.items():
+        if own:
+            syncs.add(name)
+        for callee, direct in calls:
+            if (direct and callee not in copies) or callee not in bodies:
                 syncs.add(name)
-            for c in CALLEE.finditer(l):
-                callee = c.group(2) or c.group(3) or c.group(4)
-                hooked = c.group(2) and not c.group(1) and callee not in copies
-                if hooked or callee not in bodies:
-                    syncs.add(name)
-                else:
-                    callers.setdefault(callee, set()).add(name)
+            else:
+                callers.setdefault(callee, set()).add(name)
     work = list(syncs)
     while work:
         f = work.pop()
@@ -285,6 +302,22 @@ def restore(lines):
     return out
 
 
+_job = None  # (the arguments and the quiet set, inherited by par_map's processes)
+
+
+def one_file(path):
+    a, quiet = _job
+    r = lf = 0
+    text = open(path, encoding='utf-8').read()
+    lines = restore(text.split('\n'))
+    if ON and not a.restore:
+        lines, r, lf = rewrite(lines, quiet)
+    new = '\n'.join(lines)
+    if new != text and not a.check:
+        open(path, 'w', encoding='utf-8', newline='\n').write(new)
+    return r, lf, int(new != text)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--gen', required=True)
@@ -298,18 +331,12 @@ def main():
     quiet = frozenset()
     if ON and CALL_SYNCS and not a.restore:
         quiet = quiet_functions(files, copy_names(a.gen))  # (a wrapped call still names its callee)
-    for path in files:
-        text = open(path, encoding='utf-8').read()
-        lines = restore(text.split('\n'))
-        if ON and not a.restore:
-            lines, r, lf = rewrite(lines, quiet)
-            runs += r
-            left += lf
-        new = '\n'.join(lines)
-        if new != text:
-            changed += 1
-            if not a.check:
-                open(path, 'w', encoding='utf-8', newline='\n').write(new)
+    global _job
+    _job = (a, quiet)
+    for r, lf, c in par_map.par_map(one_file, files):
+        runs += r
+        left += lf
+        changed += c
     if quiet:
         print('gen_card_runs: %d generated functions whose tree cannot synchronise: no flush before a call of them '
               '(game-code idea 73)' % len(quiet))

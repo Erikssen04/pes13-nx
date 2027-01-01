@@ -17,6 +17,7 @@ GAME_IS_ISO="${PES13_GAME_IS_ISO:-0}"
 EXTRA_LANG_COUNT="${PES13_EXTRA_LANG_COUNT:-0}"
 
 # Prepare writable stage backed by read-only /src
+rm -f "$WORK/stage.fresh"
 tr -d '\r' < "$SRC/builder/inner/stage.sh" > /tmp/stage.sh
 bash /tmp/stage.sh
 
@@ -212,7 +213,7 @@ ln -sfn "$UAM" "$STAGE/out/deko3d_tools/uam-build/uam" 2>/dev/null || cp -f "$UA
 CODEGEN_STAMP="$( (echo "$SHA"
     cat "$SRC/app/renut_config.toml" "$SRC/app/renut_manifest.toml" "$SRC/app/overrides.toml" \
         "$SRC/app/config/renut_funcs.toml" "$SRC/app/config/renut_hooks.toml" \
-        "$SRC/tools/post_codegen.py" 2>/dev/null) | sha256sum | awk '{print $1}' )"
+        "$SRC"/tools/*.py "$(command -v retoques || true)" 2>/dev/null) | sha256sum | awk '{print $1}' )"
 
 if [ "$SKIP_CODEGEN" = "1" ] && [ -f "$STAGE/app/generated/renut_init.cpp" ]; then
     echo "[3/6] Codegen: skipped (--skip-codegen)"
@@ -350,3 +351,6 @@ PYEOF
 else
     echo "[5/6] Data compression: skipped"
 fi
+
+# The stage is up to date: nro.sh, which runs next, need not go through every file of /src again.
+touch "$WORK/stage.fresh"
